@@ -1,18 +1,30 @@
-import { randomInt } from 'node:crypto';
 import { prisma } from '../../config/prisma';
 import { Prisma } from '../../generated/prisma/client';
-import { OrderPaymentStatus, OrderStatus, ShopOrderStatus } from '../../generated/prisma/enums';
+import { OrderStatus, ShopOrderStatus } from '../../generated/prisma/enums';
 import { AppError, type FieldError } from '../../utils/AppError';
 import { buildPagination, toSkipTake } from '../../utils/pagination';
+import { generateReference } from '../../utils/reference';
 import { getAvailableQuantity, getUnavailableReason } from '../inventory/inventory.availability';
 import { reserveStock } from '../inventory/inventory.stock';
 import {
   checkLowStockInTransaction,
   notifyOrderPlaced,
 } from '../notifications/notification.events';
-import { CANCELLABLE_STATUSES, getPaymentDeadline } from './order.rules';
-import { cancelShopOrder, orderItemSelect, syncOrderStatus, toOrderItemView } from './order.shared';
+import {
+  CANCELLABLE_STATUSES,
+  getAmountDue,
+  getPaymentDeadline,
+  isOrderPayable,
+} from './order.rules';
+import {
+  cancelShopOrders,
+  lockOrderRow,
+  orderItemSelect,
+  syncOrderStatus,
+  toOrderItemView,
+} from './order.shared';
 import type { CancelOrderInput, CheckoutInput, ListOrdersQuery } from './order.types';
+import { getRefundView, sendAutomaticRefund } from '../payments/payment.refund';
 
 /**
  * Farmer-facing order logic: checkout, viewing orders and cancelling.
@@ -64,20 +76,27 @@ const orderSelect = {
 type OrderRow = Prisma.OrderGetPayload<{ select: typeof orderSelect }>;
 
 function toOrderView(order: OrderRow) {
+  const payable = isOrderPayable(order);
   return {
     id: order.id,
     orderNumber: order.orderNumber,
     status: order.status,
+    // How many shops' parts were cancelled. An order that is still in progress
+    // keeps a status like PROCESSING or SHIPPED; this tells the farmer that not
+    // everything is coming. A finished one becomes PARTIALLY_COMPLETED.
+    cancelledShopOrders: order.shopOrders.filter((so) => so.status === ShopOrderStatus.CANCELLED)
+      .length,
     totalAmount: order.totalAmount.toFixed(2),
     // Payment is separate from fulfilment: see the payments module.
     payment: {
       status: order.paymentStatus,
       paidAt: order.paidAt,
+      // What is still to be paid: the parts of the order that are not cancelled.
+      // Less than totalAmount if a shop cancelled its part before payment.
+      // Empty once the order is paid, expired or cancelled.
+      amountDue: payable ? getAmountDue(order.shopOrders).toFixed(2) : null,
       // Until when the order can be paid. Empty once it is paid or expired.
-      dueBy:
-        order.paymentStatus === OrderPaymentStatus.UNPAID && order.status !== OrderStatus.CANCELLED
-          ? getPaymentDeadline(order.createdAt)
-          : null,
+      dueBy: payable ? getPaymentDeadline(order.createdAt) : null,
     },
     delivery: {
       name: order.deliveryName,
@@ -147,18 +166,13 @@ const checkoutLineSelect = {
   },
 } satisfies Prisma.CartItemSelect;
 
-/** Letters and digits that are hard to confuse (no 0/O, 1/I/L). */
-const ORDER_NUMBER_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
-
 /** e.g. "AGM-20261230-7K3QXD": readable, and not guessable from other order numbers. */
 function generateOrderNumber(): string {
-  const date = new Date().toISOString().slice(0, 10).replaceAll('-', '');
-  let suffix = '';
-  for (let i = 0; i < 6; i += 1) {
-    suffix += ORDER_NUMBER_ALPHABET[randomInt(ORDER_NUMBER_ALPHABET.length)];
-  }
-  return `AGM-${date}-${suffix}`;
+  return generateReference('AGM', 6);
 }
+
+/** The largest amount the money columns (Decimal(10,2)) can hold. */
+const MAX_ORDER_TOTAL = new Prisma.Decimal('99999999.99');
 
 function isOrderNumberClash(err: unknown): boolean {
   return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
@@ -267,6 +281,15 @@ async function placeOrder(userId: string, input: CheckoutInput) {
         group.subtotal = group.subtotal.add(priced.subtotal);
         groups.set(shop.id, group);
         totalAmount = totalAmount.add(priced.subtotal);
+      }
+
+      // A total the database could not store would otherwise fail with an
+      // unhelpful error. (Throwing here also undoes the reservations above.)
+      if (totalAmount.gt(MAX_ORDER_TOTAL)) {
+        throw new AppError(
+          400,
+          'This order is too large to place in one go. Reduce the quantities and try again.',
+        );
       }
 
       // 7. Create the Order, its ShopOrders and their OrderItems together.
@@ -384,9 +407,22 @@ export async function getOrder(orderId: string, userId: string) {
  * knows they are still coming. If nothing can be cancelled, the request fails.
  */
 export async function cancelOrder(orderId: string, userId: string, input: CancelOrderInput) {
-  return prisma.$transaction(async (tx) => {
-    const order = await tx.order.findFirst({
+  const result = await prisma.$transaction(async (tx) => {
+    // Ownership first: someone else's order looks exactly like a missing one.
+    const owned = await tx.order.findFirst({
       where: { id: orderId, userId },
+      select: { id: true },
+    });
+    if (!owned) {
+      throw new AppError(404, ORDER_NOT_FOUND);
+    }
+
+    // Wait for any payment, expiry or shop update of this order to finish, then
+    // read its state. From here on nothing else can change the order under us.
+    await lockOrderRow(tx, owned.id);
+
+    const order = await tx.order.findUniqueOrThrow({
+      where: { id: owned.id },
       select: {
         id: true,
         shopOrders: {
@@ -399,9 +435,6 @@ export async function cancelOrder(orderId: string, userId: string, input: Cancel
         },
       },
     });
-    if (!order) {
-      throw new AppError(404, ORDER_NOT_FOUND);
-    }
 
     const cancellable = order.shopOrders.filter((so) => CANCELLABLE_STATUSES.includes(so.status));
     const alreadyCancelled = order.shopOrders.filter(
@@ -424,13 +457,11 @@ export async function cancelOrder(orderId: string, userId: string, input: Cancel
       ? `Cancelled by the farmer: ${input.reason}`
       : 'Cancelled by the farmer';
 
-    for (const shopOrder of cancellable) {
-      const cancelled = await cancelShopOrder(tx, shopOrder, reason, 'FARMER');
-      if (!cancelled) {
-        // The shop changed this ShopOrder at the same moment (for example shipped it).
-        // Throwing rolls back everything, so nothing is half-cancelled.
-        throw new AppError(409, 'This order changed in the meantime. Reload it and try again.');
-      }
+    const cancelled = await cancelShopOrders(tx, order.id, cancellable, reason, 'FARMER');
+    if (!cancelled) {
+      // Cannot normally happen while we hold the order lock. If it does,
+      // throwing rolls back everything, so nothing is half-cancelled.
+      throw new AppError(409, 'This order changed in the meantime. Reload it and try again.');
     }
 
     await syncOrderStatus(tx, order.id);
@@ -448,6 +479,16 @@ export async function cancelOrder(orderId: string, userId: string, input: Cancel
         shopName: so.shopName,
         status: so.status,
       })),
+      refundId: cancelled.refundId,
     };
   });
+
+  // Paid parts were cancelled: their refund is on record (committed with the
+  // cancellation). Now send it to the gateway. If that fails it stays PENDING
+  // and is sent again automatically; the cancellation itself is final.
+  const { refundId, ...cancellation } = result;
+  if (refundId) {
+    await sendAutomaticRefund(refundId);
+  }
+  return { ...cancellation, refund: refundId ? await getRefundView(refundId) : null };
 }

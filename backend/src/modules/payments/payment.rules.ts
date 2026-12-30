@@ -44,18 +44,10 @@ export function fromMinorUnits(amountMinor: number): Prisma.Decimal {
 }
 
 /**
- * Locks one order row until the current transaction ends.
- *
- * Every payment decision about an order (mark it paid, expire it) starts by
- * taking this lock. Two such decisions can therefore never run at the same
- * time for the same order: the second waits, then sees what the first did.
- * That is what makes "paid" and "stock released" mutually exclusive.
+ * Locks one payment row until the current transaction ends; used while working
+ * out refunds, so two requests cannot both spend the same refundable amount.
+ * (The matching lock for an order is lockOrderRow in orders/order.shared.ts.)
  */
-export async function lockOrderRow(db: Db, orderId: string): Promise<void> {
-  await db.$queryRaw`SELECT "id" FROM "orders" WHERE "id" = ${orderId}::uuid FOR UPDATE`;
-}
-
-/** Same idea for one payment row; used while working out refunds. */
 export async function lockPaymentRow(db: Db, paymentId: string): Promise<void> {
   await db.$queryRaw`SELECT "id" FROM "payments" WHERE "id" = ${paymentId}::uuid FOR UPDATE`;
 }

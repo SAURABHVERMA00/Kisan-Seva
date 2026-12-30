@@ -20,12 +20,66 @@ const envSchema = z.object({
 
   // Secret key used to sign login tokens. Anyone who knows it can forge tokens,
   // so it must be long, random and never committed.
-  JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters long'),
+  JWT_SECRET: z
+    .string()
+    .min(32, 'JWT_SECRET must be at least 32 characters long')
+    // The example value in .env.example is public: anyone could forge tokens with it.
+    .refine(
+      (value) => !value.startsWith('replace-this'),
+      'JWT_SECRET is still the placeholder from .env.example. Generate your own (see .env.example).',
+    ),
   // How long a login token stays valid: a number plus s, m, h or d (e.g. 15m, 12h, 1d).
   JWT_EXPIRES_IN: z
     .string()
     .regex(/^\d+[smhd]$/, 'JWT_EXPIRES_IN must look like 15m, 12h or 1d')
     .default('1d'),
+
+  // ── Web security ──
+  // The websites (origins) whose pages may call this API from a browser,
+  // separated by commas, e.g. "http://localhost:5173,https://shop.example.com".
+  // Empty means no other website may. A wildcard (*) is not accepted.
+  CORS_ALLOWED_ORIGINS: z
+    .string()
+    .default('')
+    .transform((value) =>
+      value
+        .split(',')
+        .map((origin) => origin.trim())
+        .filter((origin) => origin !== ''),
+    )
+    .pipe(
+      z.array(
+        z.string().refine((origin) => {
+          try {
+            const url = new URL(origin);
+            return /^https?:$/.test(url.protocol) && url.origin === origin;
+          } catch {
+            return false;
+          }
+        }, 'Each origin must look like https://example.com or http://localhost:5173 (no path, no trailing slash, no *)'),
+      ),
+    ),
+
+  // How many reverse proxies (nginx, a load balancer, ...) sit between the
+  // internet and this server. 0 = none: clients connect directly. It decides
+  // whose IP address is used for rate limiting, so it must be exact:
+  // too low and every user appears to share the proxy's address,
+  // too high and a client can fake its address with an X-Forwarded-For header.
+  TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
+
+  // ── Rate limiting (see src/middleware/rateLimit.ts) ──
+  // Every limit is "requests per window". 0 switches that one limit off.
+  RATE_LIMIT_WINDOW_MINUTES: z.coerce.number().int().min(1).max(1440).default(15),
+  // Failed logins for one email address.
+  RATE_LIMIT_LOGIN_MAX: z.coerce.number().int().min(0).default(10),
+  // Failed logins from one IP address (higher: many farmers can share an address).
+  RATE_LIMIT_LOGIN_IP_MAX: z.coerce.number().int().min(0).default(50),
+  // Registrations from one IP address.
+  RATE_LIMIT_REGISTER_MAX: z.coerce.number().int().min(0).default(20),
+  // Payment starts + confirmations by one user.
+  RATE_LIMIT_PAYMENT_MAX: z.coerce.number().int().min(0).default(30),
+  // All other requests from one IP address. Off by default.
+  RATE_LIMIT_GENERAL_MAX: z.coerce.number().int().min(0).default(0),
 
   // ── Payments (Razorpay) ──
   // All three are optional so the rest of the API still starts without them.

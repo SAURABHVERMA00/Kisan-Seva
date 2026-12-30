@@ -16,9 +16,12 @@ The backend is a **modular monolith**: one deployable application, with each bus
 in its own folder under `src/modules/`. This keeps things simple today and makes it possible
 to split a module into its own service later.
 
-> **Current status: Step 10 (notifications).** Authentication, shop approval, the catalog,
-> inventory, carts, multi-shop orders, Razorpay payments and notifications are in place.
-> The backend modules planned so far are complete.
+> **Current status: Steps 1-10 complete, audited and hardened for a frontend.**
+> Authentication, shop approval, the catalog, inventory, carts, multi-shop orders, Razorpay
+> payments and notifications are in place. After the review, rate limiting, CORS, automatic
+> refunds for cancelled paid orders and an accurate status for partly cancelled orders were
+> added. What is still open is listed under
+> [Before going to production](#before-going-to-production).
 
 ## Technology stack
 
@@ -50,8 +53,7 @@ backend/
 │   │   │   ├── auth.controller.ts   # Reads the request, sends the response
 │   │   │   ├── auth.service.ts      # Business logic and database calls
 │   │   │   ├── auth.validation.ts   # Zod schemas for request bodies
-│   │   │   ├── auth.types.ts        # TypeScript types for this module
-│   │   │   └── role-demo.routes.ts  # TEMPORARY role-based access examples
+│   │   │   └── auth.types.ts        # TypeScript types for this module
 │   │   ├── shops/
 │   │   │   ├── shop.routes.ts            # Owner routes  (/api/shops)
 │   │   │   ├── shop.controller.ts
@@ -97,7 +99,7 @@ backend/
 │   │   │   ├── shop-order.routes.ts      # Shop owner routes (/api/shop-orders)
 │   │   │   ├── shop-order.controller.ts
 │   │   │   ├── shop-order.service.ts     # A shop's orders and fulfilment
-│   │   │   ├── order.shared.ts           # Used by both services
+│   │   │   ├── order.shared.ts           # Order lock, cancellation, stock moves
 │   │   │   ├── order.rules.ts            # Status transitions and parent status
 │   │   │   ├── order.validation.ts
 │   │   │   └── order.types.ts
@@ -112,6 +114,9 @@ backend/
 │   │   ├── authorize.ts         # Checks the user's role
 │   │   ├── validate.ts          # Checks body, URL params and query with Zod
 │   │   ├── requestLogger.ts     # Logs every request
+│   │   ├── securityHeaders.ts   # Standard security headers on every response
+│   │   ├── cors.ts              # Which websites may call the API from a browser
+│   │   ├── rateLimit.ts         # Limits on login, registration and payment requests
 │   │   ├── notFound.ts          # 404 for unknown routes
 │   │   └── errorHandler.ts      # Turns errors into JSON responses
 │   ├── utils/
@@ -164,18 +169,26 @@ To create the database itself, see [Database setup](#database-setup).
 Configuration lives in a `.env` file, which is git-ignored and must never be committed.
 `.env.example` lists every variable with a safe placeholder value.
 
-| Variable                       | Required     | Default       | Description                                                   |
-| ------------------------------ | ------------ | ------------- | ------------------------------------------------------------- |
-| `PORT`                         | No           | `5000`        | Port the server listens on                                    |
-| `NODE_ENV`                     | No           | `development` | `development` or `production`                                 |
-| `DATABASE_URL`                 | Yes          | none          | PostgreSQL connection string                                  |
-| `JWT_SECRET`                   | Yes          | none          | Secret key for signing login tokens, at least 32 characters   |
-| `JWT_EXPIRES_IN`               | No           | `1d`          | Token lifetime: a number plus `s`, `m`, `h` or `d`            |
-| `RAZORPAY_KEY_ID`              | For payments | none          | Razorpay API key ID (public)                                  |
-| `RAZORPAY_KEY_SECRET`          | For payments | none          | Razorpay API key secret. Server only                          |
-| `RAZORPAY_WEBHOOK_SECRET`      | For webhooks | none          | The secret you set for the webhook in the Razorpay dashboard  |
-| `PAYMENT_WINDOW_MINUTES`       | No           | `30`          | Minutes an order may stay unpaid before it expires            |
-| `PAYMENT_EXPIRY_SWEEP_SECONDS` | No           | `60`          | How often overdue orders are expired; `0` turns the timer off |
+| Variable                       | Required     | Default       | Description                                                                        |
+| ------------------------------ | ------------ | ------------- | ---------------------------------------------------------------------------------- |
+| `PORT`                         | No           | `5000`        | Port the server listens on                                                         |
+| `NODE_ENV`                     | No           | `development` | `development` or `production`                                                      |
+| `DATABASE_URL`                 | Yes          | none          | PostgreSQL connection string                                                       |
+| `JWT_SECRET`                   | Yes          | none          | Secret key for signing login tokens, at least 32 characters                        |
+| `JWT_EXPIRES_IN`               | No           | `1d`          | Token lifetime: a number plus `s`, `m`, `h` or `d`                                 |
+| `RAZORPAY_KEY_ID`              | For payments | none          | Razorpay API key ID (public)                                                       |
+| `RAZORPAY_KEY_SECRET`          | For payments | none          | Razorpay API key secret. Server only                                               |
+| `RAZORPAY_WEBHOOK_SECRET`      | For webhooks | none          | The secret you set for the webhook in the Razorpay dashboard                       |
+| `PAYMENT_WINDOW_MINUTES`       | No           | `30`          | Minutes an order may stay unpaid before it expires                                 |
+| `PAYMENT_EXPIRY_SWEEP_SECONDS` | No           | `60`          | How often overdue orders are expired; `0` turns the timer off                      |
+| `CORS_ALLOWED_ORIGINS`         | For browsers | empty         | Websites allowed to call the API, comma-separated ([CORS](#cors))                  |
+| `TRUST_PROXY`                  | Behind proxy | `0`           | Number of reverse proxies in front of the server ([Rate limiting](#rate-limiting)) |
+| `RATE_LIMIT_WINDOW_MINUTES`    | No           | `15`          | Length of the counting window for every limit below                                |
+| `RATE_LIMIT_LOGIN_MAX`         | No           | `10`          | Failed logins per email address per window                                         |
+| `RATE_LIMIT_LOGIN_IP_MAX`      | No           | `50`          | Failed logins per IP address per window                                            |
+| `RATE_LIMIT_REGISTER_MAX`      | No           | `20`          | Registrations per IP address per window                                            |
+| `RATE_LIMIT_PAYMENT_MAX`       | No           | `30`          | Payment starts + confirmations per user per window                                 |
+| `RATE_LIMIT_GENERAL_MAX`       | No           | `0` (off)     | All other requests per IP address per window                                       |
 
 The variables are validated with Zod in `src/config/env.ts` when the app starts. If one is
 missing or invalid, the app prints what is wrong and exits. In application code, always
@@ -210,26 +223,27 @@ Check that it works:
 
 ```bash
 curl http://localhost:5000/api/health
-# {"success":true,"status":"ok","uptime":1.23,"timestamp":"..."}
+# {"success":true,"message":"AgroMart API is running","data":{"status":"ok","uptime":1.23,"timestamp":"..."}}
 ```
 
 ## npm scripts
 
-| Script                    | What it does                                                                               |
-| ------------------------- | ------------------------------------------------------------------------------------------ |
-| `npm run dev`             | Runs the server from TypeScript with automatic restarts                                    |
-| `npm run build`           | Generates the Prisma Client, type-checks and compiles to `dist/`                           |
-| `npm start`               | Runs the compiled server from `dist/` (run `build` first)                                  |
-| `npm run lint`            | Checks the code with ESLint                                                                |
-| `npm run format`          | Formats all files with Prettier                                                            |
-| `npm run db:generate`     | Generates the Prisma Client from `schema.prisma`                                           |
-| `npm run db:validate`     | Checks `schema.prisma` for errors                                                          |
-| `npm run db:migrate`      | Development: applies pending migrations and creates new ones                               |
-| `npm run db:deploy`       | Production: applies pending migrations only                                                |
-| `npm run db:status`       | Shows which migrations have been applied                                                   |
-| `npm run db:studio`       | Opens Prisma Studio, a browser UI for the data                                             |
-| `npm run db:create-admin` | Creates a Super Admin account (see [Creating a Super Admin](#creating-a-super-admin))      |
-| `npm run payments:expire` | Expires overdue unpaid orders once (see [Failure and expiration](#failure-and-expiration)) |
+| Script                    | What it does                                                                                                               |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `npm run dev`             | Runs the server from TypeScript with automatic restarts                                                                    |
+| `npm run build`           | Generates the Prisma Client, type-checks and compiles to `dist/`                                                           |
+| `npm start`               | Runs the compiled server from `dist/` (run `build` first)                                                                  |
+| `npm run lint`            | Checks the code with ESLint                                                                                                |
+| `npm run format`          | Formats all files with Prettier                                                                                            |
+| `npm run format:check`    | Checks formatting without changing any file                                                                                |
+| `npm run db:generate`     | Generates the Prisma Client from `schema.prisma`                                                                           |
+| `npm run db:validate`     | Checks `schema.prisma` for errors                                                                                          |
+| `npm run db:migrate`      | Development: applies pending migrations and creates new ones                                                               |
+| `npm run db:deploy`       | Production: applies pending migrations only                                                                                |
+| `npm run db:status`       | Shows which migrations have been applied                                                                                   |
+| `npm run db:studio`       | Opens Prisma Studio, a browser UI for the data                                                                             |
+| `npm run db:create-admin` | Creates a Super Admin account (see [Creating a Super Admin](#creating-a-super-admin))                                      |
+| `npm run payments:expire` | Expires overdue unpaid orders and follows up pending refunds, once (see [Failure and expiration](#failure-and-expiration)) |
 
 ## API
 
@@ -320,7 +334,7 @@ Validation errors (400) also list the problem with each field:
 | POST       | `/api/payments/verify`                           | FARMER (own orders)             | Confirm a payment made in Razorpay's form      |
 | GET        | `/api/payments/order/:orderId`                   | FARMER, SHOP_OWNER (own orders) | Payment history of an order                    |
 | POST       | `/api/payments/webhook`                          | Razorpay (signature, no login)  | Payment and refund events from Razorpay        |
-| GET        | `/api/admin/payments`                            | SUPER_ADMIN                     | All payments, optionally by status             |
+| GET        | `/api/admin/payments`                            | SUPER_ADMIN                     | All payments; filter by status or order number |
 | POST       | `/api/admin/payments/:paymentId/refunds`         | SUPER_ADMIN                     | Refund part or all of a payment                |
 | GET        | `/api/notifications`                             | Any logged-in user              | Your notifications, newest first               |
 | GET        | `/api/notifications/unread-count`                | Any logged-in user              | How many are unread                            |
@@ -328,10 +342,6 @@ Validation errors (400) also list the problem with each field:
 | PATCH      | `/api/notifications/read-all`                    | Any logged-in user              | Mark all as read                               |
 | DELETE     | `/api/notifications/:notificationId`             | Any logged-in user              | Remove one from your list                      |
 | GET, PATCH | `/api/notifications/preferences`                 | Any logged-in user              | Email/SMS preferences                          |
-| GET        | `/api/demo/admin`                                | SUPER_ADMIN                     | Temporary role example                         |
-| GET        | `/api/demo/shop-owner`                           | SHOP_OWNER                      | Temporary role example                         |
-| GET        | `/api/demo/farmer`                               | FARMER                          | Temporary role example                         |
-| GET        | `/api/demo/admin-or-shop-owner`                  | SUPER_ADMIN or SHOP_OWNER       | Temporary role example                         |
 
 Status codes used: `200` OK, `201` created, `400` invalid input, `401` not logged in or bad
 token, `403` logged in but not allowed, `404` not found, `409` already exists or not possible in the
@@ -489,8 +499,8 @@ router.get('/reports', authenticate, authorize(UserRole.SUPER_ADMIN, UserRole.SH
 place only. The role used for the check is read from the database on each request, never
 from the request body, and not from the token either. A role change therefore applies at once.
 
-The `/api/demo/*` routes exist only to demonstrate this; the shop routes are the real examples. Delete
-`src/modules/auth/role-demo.routes.ts` and its line in `app.ts` once real modules exist.
+Every module's routes file shows this in use; `src/modules/shops/shop.admin.routes.ts` is a
+short example. (The temporary `/api/demo/*` example routes from Step 3 have been removed.)
 
 ### Creating a Super Admin
 
@@ -511,8 +521,114 @@ never written to a file.
 - The password hash is never selected for API responses.
 - Tokens are signed with HS256 only; tokens using any other algorithm are rejected.
 - All database access goes through Prisma, which uses parameterized queries.
-- Not included yet: rate limiting on login, refresh tokens, password reset and email
-  verification. Add rate limiting before going to production.
+- The server refuses to start if `JWT_SECRET` is still the example value from
+  `.env.example`: that value is public, so anyone could forge tokens with it.
+- Every response carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and
+  `Referrer-Policy: no-referrer`, and the `X-Powered-By` header is switched off.
+- An unexpected error (`500`) always answers `"Internal server error"`. The details are
+  written to the server's console only, in every environment.
+- Login, registration and the payment endpoints are rate limited; see
+  [Rate limiting](#rate-limiting).
+- Browsers on other websites can only call the API if their origin is listed in
+  `CORS_ALLOWED_ORIGINS`; see [CORS](#cors).
+- Not included yet: refresh tokens, password reset and email verification. See
+  [Before going to production](#before-going-to-production).
+
+### Rate limiting
+
+A rate limit is a ceiling on how often one caller may use a route within a time window
+(`RATE_LIMIT_WINDOW_MINUTES`, 15 by default). It is done with
+[`express-rate-limit`](https://www.npmjs.com/package/express-rate-limit) in
+`src/middleware/rateLimit.ts`. Only the sensitive routes are limited:
+
+| Route                                          | Counted per    | What counts           | Variable (default)             |
+| ---------------------------------------------- | -------------- | --------------------- | ------------------------------ |
+| `POST /api/auth/login`                         | email address  | failed attempts only  | `RATE_LIMIT_LOGIN_MAX` (10)    |
+| `POST /api/auth/login`                         | IP address     | failed attempts only  | `RATE_LIMIT_LOGIN_IP_MAX` (50) |
+| `POST /api/auth/register`                      | IP address     | every request         | `RATE_LIMIT_REGISTER_MAX` (20) |
+| `POST /api/payments/initiate` and `/verify`    | logged-in user | every request, shared | `RATE_LIMIT_PAYMENT_MAX` (30)  |
+| Everything else (not the webhook or `/health`) | IP address     | every request         | `RATE_LIMIT_GENERAL_MAX` (off) |
+
+Setting a variable to `0` switches that limit off. Over the limit, the API answers `429`:
+
+```json
+{
+  "success": false,
+  "message": "Too many failed login attempts for this account. Please wait a few minutes and try again."
+}
+```
+
+together with the headers `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` and
+`Retry-After` (seconds to wait). A frontend should show the message and not retry before then.
+
+Why these choices:
+
+- **Browsing, the cart and orders are not limited by default.** Mobile networks put
+  thousands of phones behind one public IP address, so a tight per-IP limit would lock out
+  honest farmers. For the same reason the per-IP login limit is much higher than the
+  per-email one, and successful logins are never counted.
+- **The per-email login limit has a cost:** someone who knows a user's email can keep that
+  user from logging in for one window by failing on purpose. Password guessing is the worse
+  problem, and the window is short. Users who are already logged in are not affected.
+- **Payments are counted per user**, after login, so farmers sharing an address never use up
+  each other's allowance. A normal payment is two requests.
+
+**Reverse proxies (`TRUST_PROXY`).** Per-IP limits need the caller's real address. Behind
+nginx, a load balancer or a hosting platform, every request appears to come from the proxy,
+and the real address is in the `X-Forwarded-For` header. Set `TRUST_PROXY` to the exact
+number of proxies you run in front of the server (usually `1`). Leave it at `0` when clients
+connect directly: with `0` the header is ignored, because anybody can send a fake one. Too
+low a number makes all users share one limit; too high lets a client fake its address and
+dodge the limits. If the header arrives while `TRUST_PROXY=0`, the limiter logs a warning.
+
+**Limitation: the counters are kept in the server's memory.**
+
+- They reset when the server restarts.
+- Each running copy of the server counts on its own. With several copies behind a load
+  balancer, a caller really gets up to "limit × number of copies".
+
+That is fine for one server. Before running several, either move the limits to the reverse
+proxy / load balancer, or give `express-rate-limit` a shared store (Redis, Memcached or a
+database table). Neither is set up here.
+
+### CORS
+
+A browser only lets a page on one website call an API on another if the API says so. That
+rule is CORS. It is handled in `src/middleware/cors.ts`, driven by one variable:
+
+```bash
+# Local development: the address your frontend dev server prints, exactly
+CORS_ALLOWED_ORIGINS=http://localhost:5173
+
+# Several origins: comma-separated
+CORS_ALLOWED_ORIGINS=http://localhost:5173,http://localhost:3000
+
+# Production: your real frontend address(es), with https
+CORS_ALLOWED_ORIGINS=https://YOUR-FRONTEND-DOMAIN
+```
+
+An origin is scheme + host + port, with no path and no trailing slash.
+`http://localhost:5173` and `http://127.0.0.1:5173` are different origins. The server
+refuses to start if an entry is malformed or is `*`.
+
+| Request                                                               | Result                                                     |
+| --------------------------------------------------------------------- | ---------------------------------------------------------- |
+| No `Origin` header (curl, Postman, mobile apps, the Razorpay webhook) | Handled normally; CORS does not apply                      |
+| `Origin` on the list                                                  | Handled, with `Access-Control-Allow-Origin: <that origin>` |
+| `Origin` is the API's own address                                     | Handled normally                                           |
+| Any other `Origin`                                                    | `403`, the request is not processed                        |
+
+- Allowed methods: `GET`, `POST`, `PATCH`, `DELETE`. Allowed request headers:
+  `Authorization` and `Content-Type`. Preflight (`OPTIONS`) answers are cached by the
+  browser for 10 minutes.
+- Page scripts may read the `RateLimit-*` and `Retry-After` response headers.
+- **No wildcard, no credentials.** Login uses an `Authorization: Bearer` header, not
+  cookies, so `Access-Control-Allow-Credentials` is never sent and the frontend must not
+  use `credentials: 'include'`.
+- The default is empty: until you set the variable, no other website can call the API from
+  a browser. The production domain is deliberately not pre-filled.
+- CORS is enforced by browsers only. It is not a firewall; every route still checks the
+  token and the role.
 
 ## Shops
 
@@ -1449,7 +1565,8 @@ own `shop`, and `shopCount` says how many shops the cart spans.
   refused with `409`.
 - If a shop deletes a listing, it disappears from all carts.
 - `totalAmount` adds up every line at today's prices, including lines that currently have
-  an issue. It is an estimate, not a final order price.
+  an issue. `orderableAmount` adds up only the `AVAILABLE` lines; the two are equal when
+  `hasIssues` is `false`. Both are estimates, not a final order price.
 
 ### Get my cart
 
@@ -1495,6 +1612,7 @@ curl http://localhost:5000/api/cart -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
     "totalItems": 5,
     "shopCount": 1,
     "totalAmount": "1352.50",
+    "orderableAmount": "1352.50",
     "hasIssues": false
   }
 }
@@ -1926,20 +2044,30 @@ else returns `409`:
 ```
 
 **The parent order's status is never set directly.** It is recalculated from its shop
-orders, in the same transaction as every shop order change. Cancelled shop orders are
-ignored unless all of them are cancelled:
+orders, in the same transaction as every shop order change:
 
-| Shop orders (ignoring cancelled ones)               | Order status |
-| --------------------------------------------------- | ------------ |
-| All cancelled                                       | `CANCELLED`  |
-| All `DELIVERED`                                     | `DELIVERED`  |
-| All `SHIPPED` or `DELIVERED`                        | `SHIPPED`    |
-| All `PLACED`                                        | `PENDING`    |
-| All `CONFIRMED`                                     | `CONFIRMED`  |
-| Anything else (in progress, or at different stages) | `PROCESSING` |
+| Shop orders                                             | Order status          |
+| ------------------------------------------------------- | --------------------- |
+| All cancelled                                           | `CANCELLED`           |
+| All `DELIVERED`, none cancelled                         | `DELIVERED`           |
+| Some cancelled, **all the others** `DELIVERED`          | `PARTIALLY_COMPLETED` |
+| The ones not cancelled are all `SHIPPED` or `DELIVERED` | `SHIPPED`             |
+| The ones not cancelled are all `PLACED`                 | `PENDING`             |
+| The ones not cancelled are all `CONFIRMED`              | `CONFIRMED`           |
+| Anything else (in progress, or at different stages)     | `PROCESSING`          |
 
-For example, Shop A `DELIVERED` and Shop B `CANCELLED` gives `DELIVERED`; Shop A `SHIPPED`
-and Shop B `PLACED` gives `PROCESSING`.
+- An order is `DELIVERED` only if the farmer received **everything**. Shop A `DELIVERED` and
+  Shop B `CANCELLED` gives `PARTIALLY_COMPLETED`, whichever happened first.
+- `PARTIALLY_COMPLETED` is a final status, like `DELIVERED` and `CANCELLED`.
+- While an order is still in progress, its status describes the parts that are still coming
+  (Shop A `SHIPPED`, Shop B `CANCELLED` gives `SHIPPED`). So that a cancelled part is not
+  missed, every order in the API carries `cancelledShopOrders`, the number of cancelled
+  parts; `0` means nothing was cancelled. The details are in `shopOrders`.
+- The shop order statuses and their transitions are unchanged.
+
+The name `PARTIALLY_COMPLETED` was chosen over `PARTIALLY_CANCELLED` because the status only
+applies once the order is finished; "partially cancelled" would also describe orders that
+are still on their way, which keep their progress status.
 
 ### Cancellation policy
 
@@ -1987,8 +2115,24 @@ other gets `409` and changes nothing. The status change and the stock release ar
 same transaction, so one cannot happen without the other. A shop cancelling through
 `PATCH /api/shop-orders/:shopOrderId/status` uses the same code.
 
-No stock is restored for shipped or delivered goods; returns and refunds are not part of
-this step.
+**Money.** What a cancellation means for money depends only on whether the order was paid:
+
+| The order is… | Cancelling a part…                                                                                |
+| ------------- | ------------------------------------------------------------------------------------------------- |
+| `UNPAID`      | releases its stock. Nothing was paid, nothing is refunded. The amount due shrinks.                |
+| `PAID`        | releases its stock **and refunds the value of that part automatically**, to the original payment. |
+
+The same rule applies whoever cancels (farmer or shop). When the farmer cancels a paid
+order, the response carries the refund under `refund` (`null` for an unpaid order):
+
+```json
+"refund": { "refundReference": "RFD-20261230-7K3QXD9A", "amount": "1620.75", "status": "PROCESSED", "...": "..." }
+```
+
+See [Refunds](#refunds) for how the refund is made safe.
+
+No stock is restored and nothing is refunded for shipped or delivered goods; returns are
+not implemented.
 
 ### Database changes in this step
 
@@ -2003,6 +2147,28 @@ Migration `20261230180000_shop_orders`:
 The migration expects `order_items` to be empty, which is true for any database that has
 not had checkout before. Apply it with `npm run db:migrate` (development) or
 `npm run db:deploy` (production).
+
+**Later change (hardening):** migration `20261230230000_order_partial_completion`
+
+- Adds the value `PARTIALLY_COMPLETED` to the `OrderStatus` enum. Existing rows are not
+  touched and no table is rewritten. An enum value cannot be removed again without
+  recreating the type, so treat this as one-way.
+- Changes the foreign keys `shop_orders.orderId` and `order_items.shopOrderId` from
+  `ON DELETE CASCADE` to `ON DELETE RESTRICT`. Deleting an order used to delete its shop
+  orders and items silently; now the database refuses. The application never deletes orders.
+- No data is changed. On a database that already has orders from before this change, an
+  order that is finished with a cancelled part still reads `DELIVERED` until one of its parts
+  changes again. To correct such rows once, run this **after** the migration (it cannot be
+  part of it: PostgreSQL does not allow a new enum value to be used in the transaction that
+  adds it):
+
+  ```sql
+  UPDATE "orders" o SET "status" = 'PARTIALLY_COMPLETED'
+  WHERE o."status" = 'DELIVERED'
+    AND EXISTS (SELECT 1 FROM "shop_orders" s WHERE s."orderId" = o."id" AND s."status" = 'CANCELLED');
+  ```
+
+  On a new database there is nothing to correct.
 
 ## Payments
 
@@ -2037,7 +2203,7 @@ The code is in `src/modules/payments/`:
 | `payment.webhook.ts`                                                                                                 | The webhook route: raw body, signature, duplicate detection              |
 | `payment.expiry.ts`                                                                                                  | Expires unpaid orders and releases their stock                           |
 | `payment.refund.ts`                                                                                                  | Refunds                                                                  |
-| `payment.rules.ts`                                                                                                   | Shared helpers (row locks, rupees ↔ paise)                               |
+| `payment.rules.ts`                                                                                                   | Shared helpers (payment row lock, rupees ↔ paise)                        |
 | `payment.routes.ts`, `payment.admin.routes.ts`, `payment.controller.ts`, `payment.validation.ts`, `payment.types.ts` | Routing and input checks                                                 |
 
 To use another provider later, implement the `PaymentGateway` interface in
@@ -2149,8 +2315,11 @@ How the endpoint protects itself:
 
 ### Start a payment
 
-`POST /api/payments/initiate` (FARMER). Send only the order ID. The amount is always the
-order total stored in the database; an `amount` in the request is ignored.
+`POST /api/payments/initiate` (FARMER). Send only the order ID. The amount is always worked
+out on the server from the stored order: the subtotals of its shop orders that are **not
+cancelled**. An `amount` in the request is ignored. (If a shop cancelled its part before
+the farmer paid, that part is therefore not charged, and the amount is less than the
+order's `totalAmount`.)
 
 ```bash
 curl -X POST http://localhost:5000/api/payments/initiate \
@@ -2284,6 +2453,7 @@ curl http://localhost:5000/api/payments/order/ORDER_ID \
       "paymentStatus": "PAID",
       "totalAmount": "1891.25",
       "paidAt": "2026-12-30T12:33:52.557Z",
+      "amountDue": null,
       "paymentDueBy": null
     },
     "payments": [
@@ -2314,7 +2484,9 @@ curl http://localhost:5000/api/payments/order/ORDER_ID \
 
 (Shortened: every payment also has `id` and `orderId`.) Someone else's order returns `404`.
 Gateway IDs, signatures and keys are never included. Orders themselves now also show
-`payment: { status, paidAt, dueBy }`, and shop orders show `paymentStatus`.
+`payment: { status, paidAt, amountDue, dueBy }`, and shop orders show `paymentStatus`.
+`amountDue` is what `initiate` will ask for; it and `dueBy` are `null` once the order is
+paid, expired or cancelled.
 
 ### Payment statuses
 
@@ -2358,9 +2530,14 @@ Rules that follow from the code:
 - **Shops can only work on paid orders.** While an order is `UNPAID`, a shop owner can
   cancel their part but cannot confirm, process or ship it. (_This is a change to Step 8,_
   made so that goods are never shipped for an order that then expires unpaid.)
-- **"Paid" and "stock released" exclude each other.** Marking an order paid and expiring it
-  both start by locking the order row, so they can never run at the same time; whichever
-  goes second sees what the first did.
+- **"Paid" and "stock released" exclude each other.** Paying, expiring, cancelling (by the
+  farmer or a shop) and every shop status change all start by locking the order row, so no
+  two of them can run at the same time for one order; whichever goes second sees what the
+  first did. Locks are always taken in the same sequence (order, then shop orders, then
+  inventory listings sorted by ID), so two requests cannot block each other for ever.
+- **Only what is still wanted is charged.** The amount is the value of the shop orders that
+  are not cancelled, checked again under the order lock at the moment the money is
+  recorded.
 
 **Late or duplicate payments.** Money can arrive for an order that can no longer accept it:
 the order expired or was cancelled a moment earlier, or it was already paid through another
@@ -2371,6 +2548,11 @@ attempt. The system never pretends such an order is paid:
 - If the money was already **captured**, the payment is recorded truthfully as collected and
   a **full refund is opened in the same database transaction**, then sent to Razorpay. The
   order stays `EXPIRED`/`CANCELLED` and no stock is touched.
+
+**Paid too much.** A farmer can start a payment, and a shop can then cancel its part before
+the money is collected. If the farmer completes that older, larger payment, the order is
+marked paid and the difference is refunded automatically in the same way (the refund's
+reason says "Part of the order was cancelled before this payment was collected").
 
 ### Failure and expiration
 
@@ -2412,10 +2594,34 @@ cron entry:
 A refund returns money from a successful payment. Refunds are recorded in the `refunds`
 table; a payment can have several partial ones.
 
-**Automatic:** only for late or duplicate payments, as described above.
+**Refund policy**
 
-**Manual:** a Super Admin asks for one. Cancelling a paid order does **not** refund it
-automatically; see the note at the end of this section.
+| Situation                                                                | What happens                                         |
+| ------------------------------------------------------------------------ | ---------------------------------------------------- |
+| An unpaid order (or part of it) is cancelled or expires                  | Nothing to refund; the stock is released             |
+| A **paid** part is cancelled before it ships (by the farmer or the shop) | Its value is refunded automatically, in full         |
+| A payment arrives for more than the order now costs                      | The difference is refunded automatically (see above) |
+| A late or duplicate payment arrives                                      | It is refunded automatically, in full (see above)    |
+| Goods already shipped or delivered                                       | Not refundable; returns are not implemented          |
+
+There are no cancellation fees. Every refund goes back to the payment it came from.
+
+**Automatic refund on cancellation.** Every cancellation goes through one function
+(`cancelShopOrders`). If the order is `PAID`, it writes the refund row **in the same
+database transaction** as the cancellation and the stock release, so "cancelled" and
+"refund on record" happen together or not at all. After the transaction commits, the refund
+is sent to Razorpay. If Razorpay cannot be reached, the cancellation still succeeds, the
+refund stays `PENDING` and it is sent again automatically (see below). If Razorpay rejects
+it, the refund becomes `FAILED`, the farmer is told it is delayed and every Super Admin is
+notified, so a person can refund it by hand.
+
+The amount is the value of the parts just cancelled, and never more than what is really
+held: the payment, minus refunds already made or in progress, minus the parts still going
+to be delivered.
+
+**Manual:** a Super Admin can also ask for a refund. This is for the exceptions, mainly
+refunding again after an automatic refund `FAILED` (use a **new** `idempotencyKey`; the
+failed refund stays in the history).
 
 ```bash
 # Find payments (optional: status, page, limit)
@@ -2434,8 +2640,10 @@ Checks, made while the payment row is locked:
 - The payment was really captured.
 - The amount fits into **what is left of the payment** (captured, minus refunds already
   processed or in progress).
-- The amount fits into the **value of the cancelled shop orders** of that order. Goods that
-  are still going to be delivered cannot be refunded here.
+- The payment must keep covering the shop orders that are **not cancelled**. So at most
+  "amount paid, minus the value of the parts not cancelled, minus refunds already made" can
+  go back. For a payment of the full order total that is the value of the cancelled shop
+  orders. Goods that are still going to be delivered cannot be refunded here.
 - **Idempotency:** `idempotencyKey` is any text you choose per intended refund. Sending the
   same key again returns the first refund (`200`) instead of paying out twice. The same key
   with a different amount is refused.
@@ -2447,15 +2655,41 @@ Checks, made while the payment row is locked:
 | Rejected            | `FAILED`    | back to what it was                                   |
 | Unreachable (`502`) | `PENDING`   | `REFUND_PENDING`; **send the same request again**     |
 
+**Refunds that stay `PENDING` are followed up automatically.** After each expiry run (the
+built-in timer, or `npm run payments:expire`), refunds that have been `PENDING` for more
+than two minutes are sent to Razorpay again: this covers an automatic refund that could not
+be sent because Razorpay was unreachable, and a `refund.processed` webhook that never
+arrived. The repeat-safe check below applies, so nothing is refunded twice.
+
 When a request is repeated, the server first asks Razorpay whether a refund with our
 reference already exists, so a lost reply never becomes a second refund. `amountRefunded`
 only grows when Razorpay confirms a refund as processed, directly or by webhook. A refund
 issued by hand in the Razorpay dashboard is picked up from its webhook and recorded too.
 
-> **Not decided yet (needs a business decision):** when a refund is _due_. Today a farmer
-> or shop can cancel a paid order and nothing is refunded until a Super Admin does it.
-> Automatic refunds on cancellation, cancellation fees, refunds after delivery (returns),
-> and letting farmers request refunds are not implemented.
+To find the payment of an order, filter by its order number:
+`GET /api/admin/payments?orderNumber=AGM-20261230-7EDDA3`.
+
+**Protection against paying a refund twice**
+
+- **One sender at a time.** "Ask Razorpay whether it has this refund; create it if not" is
+  two steps. While they run, the refund's row is locked in the database. A second request
+  for the same refund (an admin clicking twice, or a retry racing the background timer)
+  finds the row locked, does not wait and does not contact Razorpay; it simply returns the
+  refund as it stands.
+- **Never created twice.** Once Razorpay has given a refund an ID, it is never created
+  again, even if a later listing does not show it.
+- **Amounts are checked, not trusted.** Before money is recorded as refunded, Razorpay's
+  amount must equal ours exactly, and the total refunded may not exceed what the payment
+  collected (the database enforces that as well). If either check fails, nothing is booked,
+  the refund is marked `FAILED` with the reason, and the Super Admins are notified.
+- **History is kept.** Refund rows are never deleted or reused; a failed one stays, and a
+  retry is a new row.
+
+Sending a refund holds one database connection while Razorpay answers (normally well under
+a second, at most 30 seconds).
+
+> **Still not implemented:** refunds after delivery (returns), cancellation fees, and
+> letting farmers request a refund themselves.
 
 ### Local setup for payments
 
@@ -2541,26 +2775,26 @@ above without a message queue. It costs one small table and a timer.
 
 ### Notification types and triggers
 
-| Type                         | Sent to                   | When                                                                                                                                                                       |
-| ---------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SHOP_APPLICATION_SUBMITTED` | Applicant                 | Application submitted, resubmitted, or sent back for re-approval after a key detail changed                                                                                |
-| `SHOP_REVIEW_REQUIRED`       | Every active Super Admin  | The same three moments                                                                                                                                                     |
-| `SHOP_APPROVED`              | Shop owner                | Super Admin approves                                                                                                                                                       |
-| `SHOP_REJECTED`              | Shop owner                | Super Admin rejects (reason included)                                                                                                                                      |
-| `SHOP_SUSPENDED`             | Shop owner                | Super Admin suspends (reason included)                                                                                                                                     |
-| `SHOP_REACTIVATED`           | Shop owner                | Super Admin reactivates                                                                                                                                                    |
-| `ORDER_PLACED`               | Farmer                    | Checkout succeeds                                                                                                                                                          |
-| `NEW_SHOP_ORDER`             | Each shop's owner         | Checkout succeeds (their own shop order only)                                                                                                                              |
-| `ORDER_CONFIRMED`            | Farmer                    | A shop confirms its part                                                                                                                                                   |
-| `ORDER_PROCESSING`           | Farmer                    | A shop starts preparing its part                                                                                                                                           |
-| `ORDER_SHIPPED`              | Farmer                    | A shop ships its part                                                                                                                                                      |
-| `ORDER_DELIVERED`            | Farmer                    | A shop marks its part delivered                                                                                                                                            |
-| `ORDER_CANCELLED`            | Farmer and/or shop owner  | A shop order is cancelled. Everyone involved **except whoever cancelled** is told: the shop if the farmer cancelled, the farmer if the shop did, both if it expired unpaid |
-| `PAYMENT_SUCCESS`            | Farmer; each shop's owner | The order is marked `PAID`                                                                                                                                                 |
-| `PAYMENT_FAILED`             | Farmer                    | Razorpay reports a failed attempt                                                                                                                                          |
-| `PAYMENT_REFUNDED`           | Farmer                    | Razorpay confirms a refund as processed                                                                                                                                    |
-| `PAYMENT_REFUND_FAILED`      | Farmer; Super Admins      | Razorpay rejects or fails a refund                                                                                                                                         |
-| `LOW_STOCK_ALERT`            | Shop owner                | Available stock falls to the listing's `lowStockThreshold`                                                                                                                 |
+| Type                         | Sent to                   | When                                                                                                                                                                                                                                                                       |
+| ---------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SHOP_APPLICATION_SUBMITTED` | Applicant                 | Application submitted, resubmitted, or sent back for re-approval after a key detail changed                                                                                                                                                                                |
+| `SHOP_REVIEW_REQUIRED`       | Every active Super Admin  | The same three moments                                                                                                                                                                                                                                                     |
+| `SHOP_APPROVED`              | Shop owner                | Super Admin approves                                                                                                                                                                                                                                                       |
+| `SHOP_REJECTED`              | Shop owner                | Super Admin rejects (reason included)                                                                                                                                                                                                                                      |
+| `SHOP_SUSPENDED`             | Shop owner                | Super Admin suspends (reason included)                                                                                                                                                                                                                                     |
+| `SHOP_REACTIVATED`           | Shop owner                | Super Admin reactivates                                                                                                                                                                                                                                                    |
+| `ORDER_PLACED`               | Farmer                    | Checkout succeeds                                                                                                                                                                                                                                                          |
+| `NEW_SHOP_ORDER`             | Each shop's owner         | Checkout succeeds (their own shop order only)                                                                                                                                                                                                                              |
+| `ORDER_CONFIRMED`            | Farmer                    | A shop confirms its part                                                                                                                                                                                                                                                   |
+| `ORDER_PROCESSING`           | Farmer                    | A shop starts preparing its part                                                                                                                                                                                                                                           |
+| `ORDER_SHIPPED`              | Farmer                    | A shop ships its part                                                                                                                                                                                                                                                      |
+| `ORDER_DELIVERED`            | Farmer                    | A shop marks its part delivered                                                                                                                                                                                                                                            |
+| `ORDER_CANCELLED`            | Farmer and/or shop owner  | A shop order is cancelled. Everyone involved **except whoever cancelled** is told: the shop if the farmer cancelled, the farmer if the shop did, both if it expired unpaid. If the order was already **paid**, the farmer's message also says the amount will be refunded. |
+| `PAYMENT_SUCCESS`            | Farmer; each shop's owner | The order is marked `PAID`                                                                                                                                                                                                                                                 |
+| `PAYMENT_FAILED`             | Farmer                    | Razorpay reports a failed attempt                                                                                                                                                                                                                                          |
+| `PAYMENT_REFUNDED`           | Farmer                    | Razorpay confirms a refund as processed                                                                                                                                                                                                                                    |
+| `PAYMENT_REFUND_FAILED`      | Farmer; Super Admins      | Razorpay rejects or fails a refund                                                                                                                                                                                                                                         |
+| `LOW_STOCK_ALERT`            | Shop owner                | Available stock falls to the listing's `lowStockThreshold`                                                                                                                                                                                                                 |
 
 `READY_FOR_DISPATCH` is an internal step of the shop and is not announced.
 
@@ -2756,8 +2990,9 @@ How sending behaves:
   phone number gets no SMS.
 - **When.** About 1.5 seconds after the notification is created, and again by a sweep once
   a minute while the server runs.
-- **Failures.** A failed send is retried on later sweeps, three attempts in total, then
-  marked `FAILED` with a short reason in `notification_deliveries.lastError`. Failures are
+- **Failures.** A failed send is retried, three attempts in total: the second no sooner
+  than 1 minute after the first failure, the third no sooner than 5 minutes after the
+  second. Then it is marked `FAILED` with a short reason in `notification_deliveries.lastError`. Failures are
   logged without the recipient or the message text. The in-app notification is unaffected.
 - **Crash while sending.** A delivery interrupted mid-send is marked `FAILED`, not retried:
   it is impossible to know whether the provider received it, and a missing email is better
@@ -2832,8 +3067,8 @@ User ──  NotificationPreference
 | Shop ↔ Product          | many-to-many | Through the `Inventory` join model              |
 | Cart → CartItems        | one-to-many  | Cascade                                         |
 | Inventory → CartItems   | one-to-many  | Cascade: a removed listing leaves carts         |
-| Order → ShopOrders      | one-to-many  | Cascade                                         |
-| ShopOrder → OrderItems  | one-to-many  | Cascade                                         |
+| Order → ShopOrders      | one-to-many  | Restrict: order history cannot be deleted       |
+| ShopOrder → OrderItems  | one-to-many  | Restrict                                        |
 | Shop → ShopOrders       | one-to-many  | Restrict: a shop with orders cannot be deleted  |
 | Product → OrderItems    | one-to-many  | Restrict: a sold product cannot be deleted      |
 | Inventory → OrderItems  | one-to-many  | Set null: the order keeps its snapshots         |
@@ -2935,6 +3170,28 @@ import { prisma } from './config/prisma';
 
 const categories = await prisma.category.findMany();
 ```
+
+## Before going to production
+
+A review of the whole backend was done after Step 10, followed by a hardening pass (rate
+limiting, CORS, automatic refunds, order status). These points are known and still open,
+because each needs a decision, a new feature or real infrastructure rather than a fix:
+
+| Area         | What is missing or undecided                                                                                                                                                                                                                                                                              |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Security     | Rate-limit counters are in memory: per server copy, reset on restart. Use the proxy or a shared store before running several copies ([Rate limiting](#rate-limiting)).                                                                                                                                    |
+| Security     | `CORS_ALLOWED_ORIGINS` and `TRUST_PROXY` must be set for the real deployment; both default to the closed setting.                                                                                                                                                                                         |
+| Security     | No refresh tokens, password reset, email/phone verification or token revocation. A stolen token works until it expires (`JWT_EXPIRES_IN`). Logout is done by the client discarding the token.                                                                                                             |
+| Accounts     | There is no API to deactivate a user or to manage users; `isActive` can only be changed in the database.                                                                                                                                                                                                  |
+| Refunds      | No returns after delivery, no cancellation fees, no refund requests by farmers. A `FAILED` automatic refund needs a Super Admin to refund again by hand.                                                                                                                                                  |
+| Payments     | Online payment only: `CASH_ON_DELIVERY` exists in the schema but no code path uses it. Starting a payment or sending a refund holds one database connection while Razorpay is called.                                                                                                                     |
+| Shops        | `ShopStatus.INACTIVE` exists in the schema but nothing sets it.                                                                                                                                                                                                                                           |
+| Catalog      | Category names are unique only with exact capitalisation in the database ("Urea" and "urea" can both exist if created at the same instant; the service checks case-insensitively first).                                                                                                                  |
+| Cart         | Two "add to cart" requests for the same item at the same instant can together put more in the cart than is in stock. Checkout checks stock again, so nothing can be over-ordered.                                                                                                                         |
+| Database     | `orders` is indexed by `userId` and by `createdAt` separately; a combined index would serve "my orders, newest first" better on a large table. Not changed, as it is a tuning matter.                                                                                                                     |
+| Operations   | Expiry, refund follow-up and email/SMS sending run on in-process timers. They are safe on several instances but stop while no server is running. Logs go to the console only.                                                                                                                             |
+| Dependencies | `npm audit` reports issues inside Prisma 7's own tooling dependencies. The offered fix is a major Prisma upgrade, which was deliberately not done.                                                                                                                                                        |
+| Verification | Nothing here has run against a real PostgreSQL server, real Razorpay keys or a real SMTP/SMS provider yet. Do that first: apply the migrations to a fresh database, then walk through checkout, payment (test keys), webhook, expiry, cancellation of a paid order and refund, with two requests at once. |
 
 ## Configuration notes
 

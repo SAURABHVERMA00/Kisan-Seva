@@ -6,13 +6,15 @@ import { buildPagination, toSkipTake } from '../../utils/pagination';
 import { notifyShopOrderProgress } from '../notifications/notification.events';
 import { canTransition, SHOP_ORDER_TRANSITIONS } from './order.rules';
 import {
-  cancelShopOrder,
+  cancelShopOrders,
   deductStockForItems,
+  lockOrderRow,
   orderItemSelect,
   syncOrderStatus,
   toOrderItemView,
 } from './order.shared';
 import type { ListShopOrdersQuery, UpdateShopOrderStatusInput } from './order.types';
+import { sendAutomaticRefund } from '../payments/payment.refund';
 
 /**
  * Shop-facing order logic: a shop owner sees and fulfils the ShopOrders of
@@ -144,9 +146,22 @@ export async function updateShopOrderStatus(
   ownerId: string,
   input: UpdateShopOrderStatusInput,
 ) {
-  return prisma.$transaction(async (tx) => {
-    const current = await tx.shopOrder.findFirst({
+  const result = await prisma.$transaction(async (tx) => {
+    // Ownership first: another owner's ShopOrder looks exactly like a missing one.
+    const owned = await tx.shopOrder.findFirst({
       where: { id: shopOrderId, shop: { ownerId } },
+      select: { id: true, orderId: true },
+    });
+    if (!owned) {
+      throw new AppError(404, SHOP_ORDER_NOT_FOUND);
+    }
+
+    // Wait for any payment, expiry or cancellation of this order to finish, then
+    // read the ShopOrder. From here on nothing else can change the order under us.
+    await lockOrderRow(tx, owned.orderId);
+
+    const current = await tx.shopOrder.findUniqueOrThrow({
+      where: { id: owned.id },
       select: {
         id: true,
         orderId: true,
@@ -155,13 +170,9 @@ export async function updateShopOrderStatus(
         items: { select: { inventoryId: true, quantity: true, productName: true } },
       },
     });
-    if (!current) {
-      throw new AppError(404, SHOP_ORDER_NOT_FOUND);
-    }
 
     // Work on an order starts only once it is paid for. Until then the shop can
-    // do one thing: cancel. (An order never goes from PAID back to unpaid, so
-    // this check cannot be overtaken by a payment change.)
+    // do one thing: cancel.
     if (
       input.status !== ShopOrderStatus.CANCELLED &&
       current.order.paymentStatus !== OrderPaymentStatus.PAID
@@ -187,19 +198,22 @@ export async function updateShopOrderStatus(
       'This order changed in the meantime. Reload it and try again.',
     );
 
+    let refundId: string | null = null;
     if (input.status === ShopOrderStatus.CANCELLED) {
-      const cancelled = await cancelShopOrder(
+      const cancelled = await cancelShopOrders(
         tx,
-        current,
+        current.orderId,
+        [current],
         `Cancelled by the shop: ${input.reason ?? 'no reason given'}`,
         'SHOP',
       );
       if (!cancelled) {
         throw changedMeanwhile;
       }
+      refundId = cancelled.refundId;
     } else {
-      // The UPDATE only matches while the status is still the one we read. If the
-      // farmer cancelled at the same moment, it matches nothing and we stop here.
+      // The UPDATE only matches while the status is still the one we read: a
+      // second safety net on top of the order lock.
       const { count } = await tx.shopOrder.updateMany({
         where: { id: current.id, status: current.status },
         data: { status: input.status },
@@ -219,6 +233,14 @@ export async function updateShopOrderStatus(
       where: { id: current.id },
       select: shopOrderSelect,
     });
-    return toShopOrderView(updated);
+    return { view: toShopOrderView(updated), refundId };
   });
+
+  // The shop cancelled a part the farmer had paid for: the refund was recorded
+  // with the cancellation; send it to the gateway now (retried automatically if
+  // that fails). The shop is not shown the farmer's payment details.
+  if (result.refundId) {
+    await sendAutomaticRefund(result.refundId);
+  }
+  return result.view;
 }

@@ -87,6 +87,7 @@ function checkLine(row: CartItemRow): { status: CartItemStatus; issue: string | 
 function buildCartView(rows: CartItemRow[]) {
   // Decimal arithmetic, so money is never rounded by floating point.
   let totalAmount = new Prisma.Decimal(0);
+  let orderableAmount = new Prisma.Decimal(0);
   let totalItems = 0;
 
   const items = rows.map((row) => {
@@ -95,6 +96,9 @@ function buildCartView(rows: CartItemRow[]) {
     const subtotal = inventory.price.mul(row.quantity);
 
     totalAmount = totalAmount.add(subtotal);
+    if (status === CartItemStatus.AVAILABLE) {
+      orderableAmount = orderableAmount.add(subtotal);
+    }
     totalItems += row.quantity;
 
     return {
@@ -139,6 +143,9 @@ function buildCartView(rows: CartItemRow[]) {
     shopCount: new Set(items.map((item) => item.shop.id)).size,
     // Sum of every line at today's prices, including lines that currently have an issue.
     totalAmount: totalAmount.toFixed(2),
+    // Sum of only the lines that can be ordered right now (status AVAILABLE).
+    // Equal to totalAmount when hasIssues is false.
+    orderableAmount: orderableAmount.toFixed(2),
     // True if any line is UNAVAILABLE or INSUFFICIENT_STOCK. Fix those before checking out.
     hasIssues,
   };

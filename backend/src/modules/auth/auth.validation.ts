@@ -16,8 +16,10 @@ export const registerSchema = z.object({
   password: z
     .string()
     .min(8, 'Password must be at least 8 characters')
-    // bcrypt only looks at the first 72 bytes of a password.
+    // bcrypt only looks at the first 72 bytes of a password. Letters outside
+    // plain English take 2-4 bytes each, so the bytes are checked as well.
     .max(72, 'Password must be at most 72 characters')
+    .refine((value) => Buffer.byteLength(value, 'utf8') <= 72, 'Password is too long')
     .regex(/[A-Za-z]/, 'Password must contain at least one letter')
     .regex(/\d/, 'Password must contain at least one number'),
 });

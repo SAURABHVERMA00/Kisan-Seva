@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import { env } from '../config/env';
+import { Prisma } from '../generated/prisma/client';
 import { AppError } from '../utils/AppError';
 
 /** Reads the HTTP status that Express/body-parser attach to their own errors (e.g. 400 for bad JSON). */
@@ -42,11 +42,26 @@ export function errorHandler(
     return;
   }
 
-  // Anything else is an unexpected bug: log it, but hide details in production.
+  // Two requests changed the same thing at the same moment and the database
+  // let only one through: P2002 = a unique rule (the other request created the
+  // same record first), P2034 = the two transactions collided. Services catch
+  // the cases they expect; this is the net for the rest. It is the caller's
+  // cue to try again, not a server fault. No database detail is passed on.
+  if (
+    err instanceof Prisma.PrismaClientKnownRequestError &&
+    (err.code === 'P2002' || err.code === 'P2034')
+  ) {
+    res.status(409).json({
+      success: false,
+      message: 'This conflicts with another change made at the same moment. Please try again.',
+    });
+    return;
+  }
+
+  // Anything else is an unexpected bug. The details go to the server log only:
+  // an internal message (a database error, say) can reveal table names or
+  // queries, so the client always gets the same neutral text, in every
+  // environment. Read the server's console to see what went wrong.
   console.error(err);
-  const message =
-    env.NODE_ENV === 'production' || !(err instanceof Error)
-      ? 'Internal server error'
-      : err.message;
-  res.status(500).json({ success: false, message });
+  res.status(500).json({ success: false, message: 'Internal server error' });
 }

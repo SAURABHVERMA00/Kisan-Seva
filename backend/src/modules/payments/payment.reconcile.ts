@@ -2,10 +2,16 @@ import { prisma } from '../../config/prisma';
 import { OrderPaymentStatus, PaymentStatus } from '../../generated/prisma/enums';
 import { AppError } from '../../utils/AppError';
 import { notifyPaymentFailed, notifyPaymentSucceeded } from '../notifications/notification.events';
-import { isOrderPayable } from '../orders/order.rules';
+import { getAmountDue, isOrderPayable } from '../orders/order.rules';
+import { lockOrderRow } from '../orders/order.shared';
 import { getPaymentGateway, type GatewayPayment } from './payment.gateway';
-import { createPendingRefund, submitRefund, SURPLUS_REFUND_KEY } from './payment.refund';
-import { isCaptured, lockOrderRow, shorten, toMinorUnits } from './payment.rules';
+import {
+  createPendingRefund,
+  OVERPAID_REFUND_KEY,
+  sendAutomaticRefund,
+  SURPLUS_REFUND_KEY,
+} from './payment.refund';
+import { isCaptured, shorten, toMinorUnits } from './payment.rules';
 
 /**
  * The one place where a payment is accepted.
@@ -162,7 +168,11 @@ export async function reconcileGatewayPayment(
 
     const order = await tx.order.findUniqueOrThrow({
       where: { id: local.orderId },
-      select: { status: true, paymentStatus: true },
+      select: {
+        status: true,
+        paymentStatus: true,
+        shopOrders: { select: { status: true, subtotal: true } },
+      },
     });
     const payment = await tx.payment.findUniqueOrThrow({
       where: { id: local.id },
@@ -192,20 +202,41 @@ export async function reconcileGatewayPayment(
       },
     });
 
-    if (isOrderPayable(order)) {
+    // What the order costs right now. We hold the order lock, so no part of it
+    // can be cancelled while we decide.
+    const amountDue = getAmountDue(order.shopOrders);
+
+    if (isOrderPayable(order) && payment.amount.gte(amountDue)) {
       await tx.order.update({
         where: { id: local.orderId },
         data: { paymentStatus: OrderPaymentStatus.PAID, paidAt },
       });
       // The only place a payment-success notification is created: here, after
       // the gateway confirmed the payment, in the transaction that marks it paid.
-      await notifyPaymentSucceeded(tx, local.orderId);
+      await notifyPaymentSucceeded(tx, local.orderId, payment.amount);
+
+      // PAID TOO MUCH. A shop cancelled its part after this attempt was started
+      // but before the money was collected, so the attempt was for more than
+      // the order now costs. The order is paid; the difference goes straight
+      // back, recorded in this same transaction.
+      const overpaid = payment.amount.sub(amountDue);
+      if (overpaid.gt(0)) {
+        const refund = await createPendingRefund(tx, {
+          paymentId: local.id,
+          amount: overpaid,
+          reason: 'Part of the order was cancelled before this payment was collected',
+          idempotencyKey: OVERPAID_REFUND_KEY,
+          requestedById: null,
+        });
+        return { outcome: 'PAID' as const, refundId: refund.id };
+      }
       return { outcome: 'PAID' as const, refundId: null };
     }
 
-    // LATE OR DUPLICATE PAYMENT. The order is already paid by another attempt,
-    // or it was cancelled or expired and its stock has gone back on sale. We do
-    // not pretend the order is paid. The payment is recorded truthfully as
+    // LATE, DUPLICATE OR INSUFFICIENT PAYMENT. The order is already paid by
+    // another attempt, or it was cancelled or expired and its stock has gone
+    // back on sale (or, which should never happen, the attempt was for less
+    // than the order costs). We do not pretend the order is paid. The payment is recorded truthfully as
     // collected, and a full refund is opened in the same transaction, so there
     // is never a moment where the money is held without a refund on record.
     const refund = await createPendingRefund(tx, {
@@ -214,7 +245,9 @@ export async function reconcileGatewayPayment(
       reason:
         order.paymentStatus === OrderPaymentStatus.PAID
           ? 'The order had already been paid by another payment'
-          : 'The order was cancelled or had expired before this payment arrived',
+          : isOrderPayable(order)
+            ? 'This payment did not cover the amount due for the order'
+            : 'The order was cancelled or had expired before this payment arrived',
       idempotencyKey: SURPLUS_REFUND_KEY,
       requestedById: null,
     });
@@ -223,16 +256,9 @@ export async function reconcileGatewayPayment(
 
   // 5. Send the automatic refund, outside the transaction (it is a network call).
   //    If the gateway cannot be reached the refund stays PENDING on record and
-  //    a Super Admin can send it again; see README "Refunds".
+  //    is sent again by retryPendingRefunds(); see README "Refunds".
   if (settled.refundId) {
-    try {
-      await submitRefund(settled.refundId);
-    } catch (err) {
-      console.error(
-        `[payments] Automatic refund for payment ${local.id} is recorded but was not sent:`,
-        err instanceof Error ? err.message : err,
-      );
-    }
+    await sendAutomaticRefund(settled.refundId);
   }
 
   return settled.outcome;

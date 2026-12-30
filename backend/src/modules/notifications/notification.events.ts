@@ -3,6 +3,7 @@ import type { Prisma } from '../../generated/prisma/client';
 import {
   NotificationReferenceType,
   NotificationType,
+  OrderPaymentStatus,
   ShopOrderStatus,
   UserRole,
 } from '../../generated/prisma/enums';
@@ -202,8 +203,9 @@ async function findShopOrderParties(db: Db, shopOrderId: string) {
     select: {
       id: true,
       shopName: true,
+      subtotal: true,
       shop: { select: { ownerId: true } },
-      order: { select: { id: true, orderNumber: true, userId: true } },
+      order: { select: { id: true, orderNumber: true, userId: true, paymentStatus: true } },
     },
   });
 }
@@ -241,7 +243,13 @@ export async function notifyShopOrderProgress(
 /** Who cancelled decides who needs telling: everyone involved except the one who did it. */
 export type CancelledBy = 'FARMER' | 'SHOP' | 'SYSTEM';
 
-/** One shop's part of an order was cancelled. */
+/**
+ * One shop's part of an order was cancelled.
+ *
+ * If the order was already PAID, that part is refunded automatically by the
+ * cancellation itself (payment.refund.ts), so the farmer is told a refund is
+ * coming. Super Admins are only alerted if that refund later FAILS.
+ */
 export async function notifyShopOrderCancelled(
   tx: Db,
   shopOrderId: string,
@@ -252,13 +260,18 @@ export async function notifyShopOrderCancelled(
     const shopOrder = await findShopOrderParties(tx, shopOrderId);
     const { order } = shopOrder;
     const inputs: NotificationInput[] = [];
+    // A paid part is refunded automatically (see payment.refund.ts).
+    const refundNote =
+      order.paymentStatus === OrderPaymentStatus.PAID
+        ? ` The ${money(shopOrder.subtotal)} you paid for it will be refunded.`
+        : '';
 
     if (cancelledBy !== 'FARMER') {
       inputs.push({
         userId: order.userId,
         type: NotificationType.ORDER_CANCELLED,
         title: 'Order cancelled',
-        message: `${shopOrder.shopName}'s part of your order ${order.orderNumber} was cancelled. ${sentence(reason)}`,
+        message: `${shopOrder.shopName}'s part of your order ${order.orderNumber} was cancelled. ${sentence(reason)}${refundNote}`,
         reference: { type: NotificationReferenceType.ORDER, id: order.id },
         dedupeKey: `${NotificationType.ORDER_CANCELLED}:SHOP_ORDER:${shopOrder.id}`,
       });
@@ -272,7 +285,6 @@ export async function notifyShopOrderCancelled(
         reference: { type: NotificationReferenceType.SHOP_ORDER, id: shopOrder.id },
       });
     }
-
     await notifyInTransaction(tx, inputs);
   });
 }
@@ -284,7 +296,12 @@ export async function notifyShopOrderCancelled(
  * does so (payment.reconcile.ts), which runs after the gateway itself confirmed
  * the payment. The farmer is told, and each shop is told it can start.
  */
-export async function notifyPaymentSucceeded(tx: Db, orderId: string): Promise<void> {
+export async function notifyPaymentSucceeded(
+  tx: Db,
+  orderId: string,
+  /** What was actually collected, as confirmed by the gateway. */
+  amountPaid: Prisma.Decimal,
+): Promise<void> {
   await withSavepoint(tx, async () => {
     const order = await tx.order.findUniqueOrThrow({
       where: { id: orderId },
@@ -292,7 +309,6 @@ export async function notifyPaymentSucceeded(tx: Db, orderId: string): Promise<v
         id: true,
         orderNumber: true,
         userId: true,
-        totalAmount: true,
         shopOrders: {
           where: { status: { not: ShopOrderStatus.CANCELLED } },
           select: { id: true, shopName: true, shop: { select: { ownerId: true } } },
@@ -305,7 +321,7 @@ export async function notifyPaymentSucceeded(tx: Db, orderId: string): Promise<v
         userId: order.userId,
         type: NotificationType.PAYMENT_SUCCESS,
         title: 'Payment received',
-        message: `We received your payment of ${money(order.totalAmount)} for order ${order.orderNumber}.`,
+        message: `We received your payment of ${money(amountPaid)} for order ${order.orderNumber}.`,
         // Keyed on the order: an order is paid once, however many times the
         // verify request and the webhooks report it.
         reference: { type: NotificationReferenceType.ORDER, id: order.id },

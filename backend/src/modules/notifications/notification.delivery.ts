@@ -68,6 +68,9 @@ async function sendOne(delivery: {
   throw new Error(`Channel ${delivery.channel} is not delivered externally`);
 }
 
+/** How long a failed delivery waits: after its 1st failure, after its 2nd. */
+const RETRY_DELAYS_MS = [60_000, 5 * 60_000] as const;
+
 let running = false;
 
 /**
@@ -79,6 +82,7 @@ export async function runPendingDeliveries(): Promise<void> {
     return;
   }
   running = true;
+  let more = false;
   try {
     // Give up on rows a dead run left behind (see the note at the top).
     await prisma.notificationDelivery.updateMany({
@@ -92,8 +96,20 @@ export async function runPendingDeliveries(): Promise<void> {
       },
     });
 
+    // New messages go out at once. One that failed waits before its next try
+    // (1 minute after the first failure, 5 minutes after the second), so a
+    // provider that is down for a moment does not use up all the attempts
+    // within seconds.
+    const now = Date.now();
     const pending = await prisma.notificationDelivery.findMany({
-      where: { status: NotificationDeliveryStatus.PENDING },
+      where: {
+        status: NotificationDeliveryStatus.PENDING,
+        OR: [
+          { attempts: 0 },
+          { attempts: 1, updatedAt: { lt: new Date(now - RETRY_DELAYS_MS[0]) } },
+          { attempts: { gte: 2 }, updatedAt: { lt: new Date(now - RETRY_DELAYS_MS[1]) } },
+        ],
+      },
       select: {
         id: true,
         channel: true,
@@ -149,10 +165,16 @@ export async function runPendingDeliveries(): Promise<void> {
         });
       }
     }
+    // A full batch means more are probably waiting: do not leave them for the
+    // next sweep a minute from now.
+    more = pending.length === BATCH_SIZE;
   } catch (err) {
     console.error('[notifications] Delivery run failed:', shortReason(err));
   } finally {
     running = false;
+  }
+  if (more) {
+    scheduleDeliveryRun();
   }
 }
 

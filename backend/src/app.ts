@@ -1,9 +1,12 @@
 import express from 'express';
+import { env } from './config/env';
+import { cors } from './middleware/cors';
 import { errorHandler } from './middleware/errorHandler';
 import { notFound } from './middleware/notFound';
+import { generalLimiter } from './middleware/rateLimit';
 import { requestLogger } from './middleware/requestLogger';
+import { securityHeaders } from './middleware/securityHeaders';
 import { authRouter } from './modules/auth/auth.routes';
-import { roleDemoRouter } from './modules/auth/role-demo.routes';
 import { cartRouter } from './modules/cart/cart.routes';
 import { categoryAdminRouter } from './modules/categories/category.admin.routes';
 import { categoryRouter } from './modules/categories/category.routes';
@@ -26,7 +29,20 @@ import { shopRouter } from './modules/shops/shop.routes';
 export function createApp() {
   const app = express();
 
+  // Do not advertise which framework runs this API.
+  app.disable('x-powered-by');
+
+  // Behind a reverse proxy, the client's real IP address arrives in the
+  // X-Forwarded-For header. Express only believes that header for as many
+  // proxies as we say are ours (TRUST_PROXY). Rate limiting depends on it.
+  if (env.TRUST_PROXY > 0) {
+    app.set('trust proxy', env.TRUST_PROXY);
+  }
+
   app.use(requestLogger);
+  app.use(securityHeaders);
+  // Before every route, so a website that is not allowed never reaches one.
+  app.use(cors);
 
   // The payment webhook must be mounted BEFORE express.json(). Its signature is
   // calculated over the exact bytes Razorpay sent, and express.json() would
@@ -38,15 +54,20 @@ export function createApp() {
   app.get('/api/health', (_req, res) => {
     res.json({
       success: true,
-      status: 'ok',
-      uptime: process.uptime(),
-      timestamp: new Date().toISOString(),
+      message: 'AgroMart API is running',
+      data: {
+        status: 'ok',
+        uptime: process.uptime(),
+        timestamp: new Date().toISOString(),
+      },
     });
   });
 
+  // Optional overall ceiling per IP address (off by default). It sits below the
+  // webhook and the health check, so neither of them is ever limited.
+  app.use(generalLimiter);
+
   app.use('/api/auth', authRouter);
-  // TEMPORARY: example routes showing role-based access. Remove when real modules exist.
-  app.use('/api/demo', roleDemoRouter);
 
   app.use('/api/shops', shopRouter);
   app.use('/api/admin/shops', shopAdminRouter);

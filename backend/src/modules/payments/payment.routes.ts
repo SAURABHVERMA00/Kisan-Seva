@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { UserRole } from '../../generated/prisma/enums';
 import { authenticate } from '../../middleware/authenticate';
 import { authorize } from '../../middleware/authorize';
+import { paymentLimiter } from '../../middleware/rateLimit';
 import { validateBody, validateParams } from '../../middleware/validate';
 import * as paymentController from './payment.controller';
 import {
@@ -31,6 +32,7 @@ paymentRouter.use(authenticate);
 paymentRouter.post(
   '/initiate',
   authorize(UserRole.FARMER),
+  paymentLimiter,
   validateBody(initiatePaymentSchema),
   paymentController.initiatePayment,
 );
@@ -38,6 +40,7 @@ paymentRouter.post(
 paymentRouter.post(
   '/verify',
   authorize(UserRole.FARMER),
+  paymentLimiter,
   validateBody(verifyPaymentSchema),
   paymentController.verifyPayment,
 );

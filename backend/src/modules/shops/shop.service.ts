@@ -147,12 +147,24 @@ async function assertDocumentNumbersAreFree(db: Db, ownerId: string, documents: 
 
 // ── Shops ────────────────────────────────────────────────────
 
+/**
+ * Makes one user's shop applications go one at a time. "Does this user already
+ * have an application waiting?" followed by "create one" is two steps; without
+ * this lock, two requests sent at the same moment (a double click) would both
+ * pass the check and create two applications. The lock is on the user's own
+ * row and lasts until the transaction ends.
+ */
+async function lockOwnerRow(db: Prisma.TransactionClient, ownerId: string): Promise<void> {
+  await db.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${ownerId}::uuid FOR UPDATE`;
+}
+
 /** Creates a shop application with status PENDING for the logged-in user. */
 export async function registerShop(ownerId: string, input: RegisterShopInput) {
   const { documents, ...shopData } = input;
 
   // One transaction: the checks and the insert succeed or fail together.
   return prisma.$transaction(async (tx) => {
+    await lockOwnerRow(tx, ownerId);
     await assertNoApplicationAwaitingReview(tx, ownerId);
     await assertShopNameIsFree(tx, ownerId, shopData.shopName, shopData.pincode);
     await assertDocumentNumbersAreFree(tx, ownerId, documents);
@@ -228,13 +240,22 @@ export async function updateShop(shopId: string, ownerId: string, input: UpdateS
     );
     const requiresReapproval = shop.status === ShopStatus.APPROVED && keyDetailChanged;
 
-    const updated = await tx.shop.update({
-      where: { id: shop.id },
+    // The UPDATE only matches while the status is still the one we checked. If a
+    // Super Admin suspended or started reviewing the shop at this very moment,
+    // it matches nothing, instead of quietly undoing that decision.
+    const { count } = await tx.shop.updateMany({
+      where: { id: shop.id, status: shop.status },
       data: {
         // `input` only ever contains the fields allowed by updateShopSchema.
         ...input,
         ...(requiresReapproval ? { status: ShopStatus.PENDING, approvedAt: null } : {}),
       },
+    });
+    if (count === 0) {
+      throw new AppError(409, 'The shop status changed in the meantime. Reload and try again.');
+    }
+    const updated = await tx.shop.findUniqueOrThrow({
+      where: { id: shop.id },
       select: shopSelect,
     });
 
@@ -249,6 +270,7 @@ export async function updateShop(shopId: string, ownerId: string, input: UpdateS
 /** Sends a REJECTED application back to the Super Admin after the owner has fixed it. */
 export async function resubmitShop(shopId: string, ownerId: string) {
   return prisma.$transaction(async (tx) => {
+    await lockOwnerRow(tx, ownerId);
     const shop = await findOwnedShop(tx, shopId, ownerId);
 
     if (shop.status !== ShopStatus.REJECTED) {

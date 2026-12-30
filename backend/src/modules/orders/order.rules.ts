@@ -1,4 +1,5 @@
 import { env } from '../../config/env';
+import { Prisma } from '../../generated/prisma/client';
 import { OrderPaymentStatus, OrderStatus, ShopOrderStatus } from '../../generated/prisma/enums';
 
 /**
@@ -43,10 +44,15 @@ export function canTransition(from: ShopOrderStatus, to: ShopOrderStatus): boole
 
 /**
  * Works out the status of a whole order from the statuses of its ShopOrders.
- * Cancelled ShopOrders are ignored unless every one of them is cancelled.
+ *
+ * While an order is still in progress, cancelled ShopOrders are ignored: the
+ * status describes the parts that are still coming (the order view also says
+ * how many parts were cancelled). Once it is finished, the status says whether
+ * the farmer got everything:
  *
  *   all cancelled                      -> CANCELLED
  *   all delivered                      -> DELIVERED
+ *   the rest delivered, some cancelled -> PARTIALLY_COMPLETED (never DELIVERED)
  *   all shipped or delivered           -> SHIPPED
  *   all still just placed              -> PENDING
  *   all confirmed                      -> CONFIRMED
@@ -62,7 +68,10 @@ export function deriveOrderStatus(shopOrderStatuses: ShopOrderStatus[]): OrderSt
 
   const all = (...allowed: ShopOrderStatus[]) => active.every((s) => allowed.includes(s));
 
-  if (all(ShopOrderStatus.DELIVERED)) return OrderStatus.DELIVERED;
+  if (all(ShopOrderStatus.DELIVERED)) {
+    const someCancelled = active.length < shopOrderStatuses.length;
+    return someCancelled ? OrderStatus.PARTIALLY_COMPLETED : OrderStatus.DELIVERED;
+  }
   if (all(ShopOrderStatus.SHIPPED, ShopOrderStatus.DELIVERED)) return OrderStatus.SHIPPED;
   if (all(ShopOrderStatus.PLACED)) return OrderStatus.PENDING;
   if (all(ShopOrderStatus.CONFIRMED)) return OrderStatus.CONFIRMED;
@@ -92,4 +101,18 @@ export function isOrderPayable(order: {
   return (
     order.paymentStatus === OrderPaymentStatus.UNPAID && order.status !== OrderStatus.CANCELLED
   );
+}
+
+/**
+ * What the farmer has to pay for an order: the subtotals of the parts that are
+ * NOT cancelled. `Order.totalAmount` stays what it was at checkout; if a shop
+ * cancels its part before the farmer pays, that part must not be charged.
+ * Every amount sent to the payment gateway comes from this function.
+ */
+export function getAmountDue(
+  shopOrders: { status: ShopOrderStatus; subtotal: Prisma.Decimal }[],
+): Prisma.Decimal {
+  return shopOrders
+    .filter((shopOrder) => shopOrder.status !== ShopOrderStatus.CANCELLED)
+    .reduce((sum, shopOrder) => sum.add(shopOrder.subtotal), new Prisma.Decimal(0));
 }

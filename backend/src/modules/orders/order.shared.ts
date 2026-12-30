@@ -7,6 +7,7 @@ import {
   notifyShopOrderCancelled,
   type CancelledBy,
 } from '../notifications/notification.events';
+import { refundCancelledShopOrders } from '../payments/payment.refund';
 import { deriveOrderStatus } from './order.rules';
 
 /**
@@ -49,6 +50,36 @@ export function toOrderItemView(item: OrderItemRow) {
 // ── Stock movements for a whole ShopOrder ────────────────────
 
 type StockItem = { inventoryId: string | null; quantity: number; productName: string };
+type ListedStockItem = StockItem & { inventoryId: string };
+
+/**
+ * The items that still have a listing, sorted by listing ID. Checkout reserves
+ * stock in the same order, so two transactions touching the same listings
+ * always lock them in the same sequence and can never wait on each other in a
+ * circle (a deadlock). Items whose listing was deleted have nothing to update.
+ */
+function inLockOrder(items: StockItem[]): ListedStockItem[] {
+  return items
+    .filter((item): item is ListedStockItem => item.inventoryId !== null)
+    .sort((a, b) => (a.inventoryId < b.inventoryId ? -1 : a.inventoryId > b.inventoryId ? 1 : 0));
+}
+
+/**
+ * Locks one order row until the current transaction ends.
+ *
+ * Everything that changes what an order is worth or whether it is paid starts
+ * by taking this lock: paying, expiring, cancelling and fulfilling. Two such
+ * changes can therefore never run at the same time for the same order: the
+ * second waits, then sees what the first did. That is what makes "paid" and
+ * "stock released" mutually exclusive, and what lets a payment be sure which
+ * parts of the order are still wanted.
+ *
+ * Always take it BEFORE touching the order's ShopOrders or any stock, so every
+ * transaction locks in the same sequence: order -> shop orders -> inventory.
+ */
+export async function lockOrderRow(db: Db, orderId: string): Promise<void> {
+  await db.$queryRaw`SELECT "id" FROM "orders" WHERE "id" = ${orderId}::uuid FOR UPDATE`;
+}
 
 const STOCK_MISMATCH = (productName: string) =>
   new AppError(
@@ -61,8 +92,7 @@ const STOCK_MISMATCH = (productName: string) =>
  * Items whose listing has since been deleted are skipped: there is nothing to give back to.
  */
 export async function releaseStockForItems(db: Db, items: StockItem[]): Promise<void> {
-  for (const item of items) {
-    if (!item.inventoryId) continue;
+  for (const item of inLockOrder(items)) {
     const released = await releaseReservedStock(db, item.inventoryId, item.quantity);
     if (!released) {
       // Throwing inside the transaction undoes the status change as well.
@@ -75,8 +105,7 @@ export async function releaseStockForItems(db: Db, items: StockItem[]): Promise<
 
 /** Takes the units of every item out of the shop's stock (used when a ShopOrder ships). */
 export async function deductStockForItems(db: Db, items: StockItem[]): Promise<void> {
-  for (const item of items) {
-    if (!item.inventoryId) continue;
+  for (const item of inLockOrder(items)) {
     const deducted = await deductShippedStock(db, item.inventoryId, item.quantity);
     if (!deducted) {
       throw STOCK_MISMATCH(item.productName);
@@ -84,35 +113,70 @@ export async function deductStockForItems(db: Db, items: StockItem[]): Promise<v
   }
 }
 
+type CancellableShopOrder = { id: string; status: ShopOrderStatus; items: StockItem[] };
+
+export interface CancellationResult {
+  /**
+   * Set when the cancelled parts had been paid for: the refund that was opened
+   * for them. The caller passes it to sendAutomaticRefund() AFTER its
+   * transaction has committed. Null for an unpaid cancellation.
+   */
+  refundId: string | null;
+}
+
 /**
- * Cancels one ShopOrder and gives its stock back, exactly once.
+ * Cancels ShopOrders of ONE order and gives their stock back, exactly once.
+ * This is the only way a ShopOrder is cancelled, whoever asks (farmer, shop or
+ * the expiry timer), so one refund rule applies to all of them:
  *
- * The UPDATE only matches while the ShopOrder is still in the status we expect.
- * If two cancellations arrive together, the second one matches nothing and
- * returns false, so stock can never be given back twice.
+ *   order not paid   stock released, nothing else
+ *   order paid       stock released AND a refund opened for the cancelled value
+ *
+ * Each UPDATE only matches while the ShopOrder is still in the status the
+ * caller read. If one of them was changed in the meantime, nothing more is done
+ * and null is returned: the caller MUST then throw, so its transaction is
+ * rolled back and no ShopOrder stays half-cancelled. Stock is therefore never
+ * given back twice, and no refund is opened twice.
+ *
+ * The caller must hold the order lock (lockOrderRow).
  */
-export async function cancelShopOrder(
+export async function cancelShopOrders(
   db: Db,
-  shopOrder: { id: string; status: ShopOrderStatus; items: StockItem[] },
+  orderId: string,
+  shopOrders: CancellableShopOrder[],
   reason: string,
   /** Used to decide who is notified: everyone involved except whoever cancelled. */
   cancelledBy: CancelledBy,
-): Promise<boolean> {
-  const { count } = await db.shopOrder.updateMany({
-    where: { id: shopOrder.id, status: shopOrder.status },
-    data: {
-      status: ShopOrderStatus.CANCELLED,
-      cancellationReason: reason,
-      cancelledAt: new Date(),
-    },
-  });
-  if (count === 0) {
-    return false;
+): Promise<CancellationResult | null> {
+  for (const shopOrder of shopOrders) {
+    const { count } = await db.shopOrder.updateMany({
+      where: { id: shopOrder.id, status: shopOrder.status },
+      data: {
+        status: ShopOrderStatus.CANCELLED,
+        cancellationReason: reason,
+        cancelledAt: new Date(),
+      },
+    });
+    if (count === 0) {
+      return null;
+    }
   }
 
-  await releaseStockForItems(db, shopOrder.items);
-  await notifyShopOrderCancelled(db, shopOrder.id, cancelledBy, reason);
-  return true;
+  // All the stock in one pass, so the listings are locked in one sorted sequence.
+  await releaseStockForItems(
+    db,
+    shopOrders.flatMap((shopOrder) => shopOrder.items),
+  );
+  for (const shopOrder of shopOrders) {
+    await notifyShopOrderCancelled(db, shopOrder.id, cancelledBy, reason);
+  }
+
+  const refundId = await refundCancelledShopOrders(
+    db,
+    orderId,
+    shopOrders.map((shopOrder) => shopOrder.id),
+  );
+  return { refundId };
 }
 
 // ── Parent order status ──────────────────────────────────────

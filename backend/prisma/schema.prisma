@@ -64,6 +64,7 @@ enum OrderStatus {
   SHIPPED // Everything has been shipped
   DELIVERED // Everything has been delivered
   CANCELLED // Every shop's part was cancelled
+  PARTIALLY_COMPLETED // Finished, but not in full: every part that was not cancelled has been delivered
 }
 
 /// Fulfilment status of one shop's part of an order.
@@ -473,7 +474,8 @@ model ShopOrder {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  /// Orders are business history: an order that has ShopOrders cannot be deleted.
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
   /// A shop that has orders cannot be deleted.
   shop  Shop  @relation(fields: [shopId], references: [id], onDelete: Restrict)
 
@@ -511,7 +513,7 @@ model OrderItem {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  shopOrder ShopOrder  @relation(fields: [shopOrderId], references: [id], onDelete: Cascade)
+  shopOrder ShopOrder  @relation(fields: [shopOrderId], references: [id], onDelete: Restrict)
   inventory Inventory? @relation(fields: [inventoryId], references: [id], onDelete: SetNull)
   /// Products that appear in orders cannot be deleted.
   product   Product    @relation(fields: [productId], references: [id], onDelete: Restrict)

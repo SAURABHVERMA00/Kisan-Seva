@@ -4,10 +4,11 @@ import type { Prisma } from '../../generated/prisma/client';
 import { OrderPaymentStatus, PaymentStatus } from '../../generated/prisma/enums';
 import { AppError } from '../../utils/AppError';
 import { CANCELLABLE_STATUSES } from '../orders/order.rules';
-import { cancelShopOrder, syncOrderStatus } from '../orders/order.shared';
+import { cancelShopOrders, lockOrderRow, syncOrderStatus } from '../orders/order.shared';
 import { GatewayError, getPaymentGateway, isPaymentGatewayConfigured } from './payment.gateway';
 import { reconcileGatewayPayment } from './payment.reconcile';
-import { lockOrderRow, OPEN_PAYMENT_STATUSES } from './payment.rules';
+import { retryPendingRefunds } from './payment.refund';
+import { OPEN_PAYMENT_STATUSES } from './payment.rules';
 
 /**
  * Expiring unpaid orders.
@@ -17,13 +18,13 @@ import { lockOrderRow, OPEN_PAYMENT_STATUSES } from './payment.rules';
  * is still UNPAID once its payment window has closed is expired:
  *
  *   - every ShopOrder not yet cancelled is cancelled, which releases its stock
- *     through the same cancelShopOrder() that ordinary cancellation uses;
+ *     through the same cancelShopOrders() that ordinary cancellation uses;
  *   - the order's paymentStatus becomes EXPIRED, so it can never be paid;
  *   - its unfinished payment attempts become EXPIRED.
  *
  * "Exactly once" comes from two things: the order row is locked first, so
- * expiring and paying cannot overlap; and cancelShopOrder() only acts on a
- * ShopOrder that is still in the status it read.
+ * expiring, paying and cancelling cannot overlap; and cancelShopOrders() only
+ * acts on a ShopOrder that is still in the status it read.
  */
 
 type Db = Prisma.TransactionClient;
@@ -44,13 +45,11 @@ export async function expireOrderInTransaction(db: Db, orderId: string): Promise
     },
   });
 
-  for (const shopOrder of shopOrders) {
-    const cancelled = await cancelShopOrder(db, shopOrder, EXPIRED_REASON, 'SYSTEM');
-    if (!cancelled) {
-      // The shop or the farmer changed it this very moment. Roll everything back;
-      // the next run will see the new situation and handle it.
-      throw new AppError(409, 'This order changed in the meantime. Please try again.');
-    }
+  const cancelled = await cancelShopOrders(db, orderId, shopOrders, EXPIRED_REASON, 'SYSTEM');
+  if (!cancelled) {
+    // Cannot normally happen while the order is locked. If it does, roll
+    // everything back; the next run will see the new situation and handle it.
+    throw new AppError(409, 'This order changed in the meantime. Please try again.');
   }
 
   await db.order.update({
@@ -172,8 +171,9 @@ export async function expireUnpaidOrders(batchSize = 100): Promise<ExpirySummary
 // ── Built-in timer ───────────────────────────────────────────
 
 /**
- * Runs expireUnpaidOrders() every PAYMENT_EXPIRY_SWEEP_SECONDS while the server
- * is up. Returns a function that stops the timer (used on shutdown).
+ * Runs expireUnpaidOrders(), then retryPendingRefunds(), every
+ * PAYMENT_EXPIRY_SWEEP_SECONDS while the server is up. Returns a function that
+ * stops the timer (used on shutdown).
  *
  * This is a plain in-process timer: it only runs while this server runs. If the
  * server is down, nothing expires until it is back (then everything overdue is
@@ -197,6 +197,7 @@ export function startPaymentExpiryTimer(): () => void {
     if (running) return;
     running = true;
     expireUnpaidOrders()
+      .then(() => retryPendingRefunds())
       .then(() => {
         lastRunFailed = false;
       })

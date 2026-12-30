@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import { AppError } from '../../utils/AppError';
+import { getAuthUser } from '../../utils/getAuthUser';
 import * as authService from './auth.service';
 import type { LoginInput, RegisterInput } from './auth.types';
 
@@ -31,10 +31,7 @@ export async function login(req: Request, res: Response): Promise<void> {
 }
 
 export async function me(req: Request, res: Response): Promise<void> {
-  if (!req.user) {
-    throw new AppError(401, 'Authentication required');
-  }
-  const user = await authService.getCurrentUser(req.user.id);
+  const user = await authService.getCurrentUser(getAuthUser(req).id);
 
   res.json({
     success: true,

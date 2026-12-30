@@ -4,12 +4,13 @@ import { OrderPaymentStatus, OrderStatus } from '../../generated/prisma/enums';
 import { AppError } from '../../utils/AppError';
 import { buildPagination, toSkipTake } from '../../utils/pagination';
 import { generateReference } from '../../utils/reference';
-import { getPaymentDeadline } from '../orders/order.rules';
+import { getAmountDue, getPaymentDeadline, isOrderPayable } from '../orders/order.rules';
+import { lockOrderRow } from '../orders/order.shared';
 import { expireOrderInTransaction } from './payment.expiry';
 import { getPaymentGateway } from './payment.gateway';
 import { reconcileGatewayPayment } from './payment.reconcile';
 import { refundSelect, toRefundView } from './payment.refund';
-import { lockOrderRow, OPEN_PAYMENT_STATUSES, toMinorUnits } from './payment.rules';
+import { OPEN_PAYMENT_STATUSES, toMinorUnits } from './payment.rules';
 import type { ListPaymentsQuery, VerifyPaymentInput } from './payment.types';
 
 /**
@@ -17,8 +18,9 @@ import type { ListPaymentsQuery, VerifyPaymentInput } from './payment.types';
  *
  * How a payment works, in four steps:
  *
- *   1. initiate  We create a "gateway order" at Razorpay for the order's total
- *                and remember it in a Payment row (status CREATED).
+ *   1. initiate  We create a "gateway order" at Razorpay for what the order still
+ *                costs (its parts that are not cancelled) and remember it in a
+ *                Payment row (status CREATED).
  *   2. pay       The frontend opens Razorpay's checkout form with that gateway
  *                order. Card or UPI details go from the browser straight to
  *                Razorpay; this server never sees them.
@@ -114,8 +116,8 @@ export async function initiatePayment(userId: string, orderId: string) {
           orderNumber: true,
           status: true,
           paymentStatus: true,
-          totalAmount: true,
           createdAt: true,
+          shopOrders: { select: { status: true, subtotal: true } },
           payments: {
             where: { paymentStatus: { in: OPEN_PAYMENT_STATUSES } },
             select: { ...paymentSelect, gatewayOrderId: true },
@@ -145,12 +147,17 @@ export async function initiatePayment(userId: string, orderId: string) {
         return { expired: true as const };
       }
 
-      // The amount is ALWAYS the stored order total. Nothing from the request.
-      const amountMinor = toMinorUnits(order.totalAmount);
+      // The amount is ALWAYS worked out here from the stored order: the parts
+      // that are not cancelled. Nothing from the request. We hold the order
+      // lock, so no part can be cancelled while we do this.
+      const amountDue = getAmountDue(order.shopOrders);
+      const amountMinor = toMinorUnits(amountDue);
 
-      // Reuse an unfinished attempt for the same amount, if there is one.
+      // Reuse an unfinished attempt for the same amount, if there is one. (An
+      // older attempt for a different amount is left alone: if the farmer still
+      // pays it, the difference is refunded automatically; see payment.reconcile.ts.)
       const open = order.payments.find(
-        (payment) => payment.gatewayOrderId && payment.amount.equals(order.totalAmount),
+        (payment) => payment.gatewayOrderId && payment.amount.equals(amountDue),
       );
       if (open?.gatewayOrderId) {
         return {
@@ -179,7 +186,7 @@ export async function initiatePayment(userId: string, orderId: string) {
           paymentReference,
           gateway: gateway.name,
           gatewayOrderId: gatewayOrder.id,
-          amount: order.totalAmount,
+          amount: amountDue,
           currency: CURRENCY,
         },
         select: paymentSelect,
@@ -286,12 +293,14 @@ export async function getOrderPayments(userId: string, orderId: string) {
       totalAmount: true,
       paidAt: true,
       createdAt: true,
+      shopOrders: { select: { status: true, subtotal: true } },
       payments: { select: paymentSelect, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] },
     },
   });
   if (!order) {
     throw new AppError(404, ORDER_NOT_FOUND);
   }
+  const payable = isOrderPayable(order);
 
   return {
     order: {
@@ -301,11 +310,10 @@ export async function getOrderPayments(userId: string, orderId: string) {
       paymentStatus: order.paymentStatus,
       totalAmount: order.totalAmount.toFixed(2),
       paidAt: order.paidAt,
-      // Only meaningful while the order is still UNPAID.
-      paymentDueBy:
-        order.paymentStatus === OrderPaymentStatus.UNPAID
-          ? getPaymentDeadline(order.createdAt)
-          : null,
+      // Both only while the order can still be paid. amountDue leaves out
+      // the parts that were cancelled, so it can be less than totalAmount.
+      amountDue: payable ? getAmountDue(order.shopOrders).toFixed(2) : null,
+      paymentDueBy: payable ? getPaymentDeadline(order.createdAt) : null,
     },
     payments: order.payments.map(toPaymentView),
   };
@@ -313,10 +321,16 @@ export async function getOrderPayments(userId: string, orderId: string) {
 
 // ── Super Admin ──────────────────────────────────────────────
 
-/** All payments, newest first. Used to find payments that need attention, e.g. REFUND_PENDING. */
+/**
+ * All payments, newest first, optionally by status or for one order number.
+ * Used to find payments that need attention, e.g. REFUND_PENDING.
+ */
 export async function listPayments(query: ListPaymentsQuery) {
-  const { page, limit, status } = query;
-  const where: Prisma.PaymentWhereInput = status ? { paymentStatus: status } : {};
+  const { page, limit, status, orderNumber } = query;
+  const where: Prisma.PaymentWhereInput = {
+    ...(status ? { paymentStatus: status } : {}),
+    ...(orderNumber ? { order: { orderNumber } } : {}),
+  };
 
   const [total, payments] = await prisma.$transaction([
     prisma.payment.count({ where }),

@@ -42,6 +42,13 @@ export const verifyPaymentSchema = z.object({
 export const listPaymentsQuerySchema = z.object({
   ...paginationQuery,
   status: z.enum(PaymentStatus).optional(),
+  // The payments of one order, e.g. ?orderNumber=AGM-20261230-7K3QXD
+  orderNumber: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z0-9-]{5,40}$/, 'Must be a valid order number')
+    .optional(),
 });
 
 export const createRefundSchema = z.object({

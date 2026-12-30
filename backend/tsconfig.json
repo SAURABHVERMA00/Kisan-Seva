@@ -1,0 +1,30 @@
+{
+  "compilerOptions": {
+    // Language level of the compiled JavaScript (Node 20+ supports ES2022).
+    "target": "ES2022",
+    "lib": ["ES2022"],
+
+    // "nodenext" follows Node's own rules. Because package.json says
+    // "type": "commonjs", files compile to CommonJS and relative imports
+    // do not need a file extension.
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+
+    // Source lives in src/, compiled output goes to dist/.
+    "rootDir": "src",
+    "outDir": "dist",
+    "sourceMap": true,
+
+    // Strict type checking, plus a few extra safety nets.
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+
+    "types": ["node"],
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true
+  },
+  "include": ["src"]
+}

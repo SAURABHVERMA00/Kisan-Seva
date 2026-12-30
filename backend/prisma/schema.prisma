@@ -1,0 +1,398 @@
+// Prisma schema for AgroMart.
+// Docs: https://pris.ly/d/prisma-schema
+//
+// Conventions used in this file:
+//   - Every table has a UUID primary key called `id`.
+//   - Every table has `createdAt`; tables whose rows change also have `updatedAt`.
+//   - Money is always Decimal(10, 2), never Float.
+//   - Model names are singular PascalCase; @@map gives the table a snake_case plural name.
+//   - Rules Prisma cannot express (for example "stock can never be negative") are
+//     CHECK constraints written by hand in prisma/migrations/*_init/migration.sql.
+
+generator client {
+  provider     = "prisma-client"
+  // Generated inside src/ so the TypeScript compiler picks it up.
+  output       = "../src/generated/prisma"
+  // Matches "type": "commonjs" in package.json.
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+  // The connection URL is configured in prisma7.config.ts (read from DATABASE_URL).
+}
+
+// ─────────────────────────────────────────────────────────────
+// Enums
+// ─────────────────────────────────────────────────────────────
+
+enum UserRole {
+  SUPER_ADMIN
+  SHOP_OWNER
+  FARMER
+}
+
+enum ShopStatus {
+  PENDING // Application submitted, nobody has looked at it yet
+  UNDER_REVIEW // A Super Admin is reviewing it
+  APPROVED // The only status in which a shop may sell
+  REJECTED // Application refused (see rejectionReason)
+  SUSPENDED // Blocked by a Super Admin after approval (see suspensionReason)
+  INACTIVE // Closed or paused by the owner
+}
+
+enum DocumentType {
+  BUSINESS_REGISTRATION
+  FERTILIZER_LICENSE
+  GST_CERTIFICATE
+  PAN_CARD
+  ADDRESS_PROOF
+  OTHER
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  ONLINE
+  CASH_ON_DELIVERY
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+// ─────────────────────────────────────────────────────────────
+// Users
+// ─────────────────────────────────────────────────────────────
+
+/// Anyone who can log in: Super Admins, Shop Owners and Farmers.
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  name         String
+  /// Always store in lowercase so the unique check is case-insensitive.
+  email        String   @unique
+  /// Optional, but no two users may share a phone number.
+  phone        String?  @unique
+  /// A password hash (e.g. bcrypt/argon2). Never the plain-text password.
+  passwordHash String
+  role         UserRole @default(FARMER)
+  /// Set to false to block a user without deleting their history.
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  /// Shops this user owns (SHOP_OWNER).
+  shops         Shop[]  @relation("ShopOwner")
+  /// Shops this user approved or rejected (SUPER_ADMIN).
+  reviewedShops Shop[]  @relation("ShopReviewer")
+  /// The farmer's cart (at most one).
+  cart          Cart?
+  /// Orders placed by this user (FARMER).
+  orders        Order[]
+
+  @@index([role])
+  @@map("users")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Shops
+// ─────────────────────────────────────────────────────────────
+
+/// A fertilizer shop. It can sell only while status is APPROVED.
+model Shop {
+  id          String  @id @default(uuid()) @db.Uuid
+  ownerId     String  @db.Uuid
+  shopName    String
+  description String?
+  phone       String
+  email       String?
+  address     String
+  city        String
+  state       String
+  pincode     String
+
+  status           ShopStatus @default(PENDING)
+  /// Why the application was rejected. Cleared on resubmission and on approval.
+  rejectionReason  String?
+  /// Why an approved shop was suspended. Cleared on reactivation.
+  suspensionReason String?
+  /// The Super Admin who made the latest review/approve/reject/suspend decision.
+  reviewedById     String?    @db.Uuid
+  approvedAt       DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  /// A user who owns shops cannot be deleted (deactivate them instead).
+  owner      User  @relation("ShopOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  reviewedBy User? @relation("ShopReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  documents  ShopDocument[]
+  inventory  Inventory[]
+  orderItems OrderItem[]
+
+  @@index([ownerId])
+  @@index([status])
+  @@index([city, state])
+  @@index([pincode])
+  @@map("shops")
+}
+
+/// A document uploaded for a shop application (licence, registration, ...).
+/// Only metadata and a link are stored here; the file itself lives in file storage.
+model ShopDocument {
+  id                 String             @id @default(uuid()) @db.Uuid
+  shopId             String             @db.Uuid
+  documentType       DocumentType
+  /// Licence / registration number printed on the document, if it has one.
+  documentNumber     String?
+  /// Where the uploaded file is stored (URL or storage key).
+  documentUrl        String
+  verificationStatus VerificationStatus @default(PENDING)
+  /// Reviewer's note, e.g. why the document was rejected.
+  verificationNote   String?
+  verifiedAt         DateTime?
+  uploadedAt         DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  /// Documents have no meaning without their shop, so they are deleted with it.
+  shop Shop @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
+  @@index([shopId])
+  @@index([verificationStatus])
+  @@map("shop_documents")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Catalog (managed by Super Admin)
+// ─────────────────────────────────────────────────────────────
+
+/// A group of fertilizers, e.g. "Nitrogen", "Organic", "Micronutrients".
+model Category {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  products Product[]
+
+  @@map("categories")
+}
+
+/// A fertilizer in the central catalog. Shops do not create products;
+/// they pick one from here and add it to their inventory.
+model Product {
+  id          String   @id @default(uuid()) @db.Uuid
+  categoryId  String   @db.Uuid
+  name        String
+  brand       String
+  description String?
+  /// Nutrient content, e.g. "46% N" or "NPK 10:26:26".
+  composition String?
+  /// The pack being sold, e.g. "50 kg bag" or "1 litre bottle".
+  unit        String
+  /// Set to false to hide a product without breaking old orders.
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  /// A category that still has products cannot be deleted.
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+
+  inventory  Inventory[]
+  orderItems OrderItem[]
+
+  /// Stops the same pack of the same fertilizer being added to the catalog twice.
+  @@unique([name, brand, unit])
+  @@index([categoryId])
+  @@map("products")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Inventory
+// ─────────────────────────────────────────────────────────────
+
+/// One product on sale at one shop, with that shop's own price and stock.
+/// This is the explicit join table between Shop and Product.
+///
+/// Available stock is never stored; calculate it as
+///   stockQuantity - reservedQuantity
+model Inventory {
+  id                String  @id @default(uuid()) @db.Uuid
+  shopId            String  @db.Uuid
+  productId         String  @db.Uuid
+  /// Selling price of one unit at this shop.
+  price             Decimal @db.Decimal(10, 2)
+  /// Units physically in the shop.
+  stockQuantity     Int     @default(0)
+  /// Units promised to orders that are not completed yet.
+  reservedQuantity  Int     @default(0)
+  /// Warn the shop owner when available stock falls to this level.
+  lowStockThreshold Int     @default(10)
+  /// Lets the owner take a listing off sale without deleting it.
+  isAvailable       Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  shop    Shop    @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  /// A product that shops are selling cannot be deleted (set isActive = false instead).
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  cartItems CartItem[]
+
+  /// A shop can list each product only once.
+  @@unique([shopId, productId])
+  @@index([productId])
+  @@map("inventory")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Cart
+// ─────────────────────────────────────────────────────────────
+
+/// A farmer's shopping cart. Each user has at most one.
+model Cart {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @unique @db.Uuid
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user  User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items CartItem[]
+
+  @@map("carts")
+}
+
+/// One line in a cart. It points at an Inventory row, which already says
+/// which shop and which product, so a cart can mix items from several shops.
+/// The price is not copied here: the cart always shows the current price.
+model CartItem {
+  id          String   @id @default(uuid()) @db.Uuid
+  cartId      String   @db.Uuid
+  inventoryId String   @db.Uuid
+  quantity    Int      @default(1)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  cart      Cart      @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  /// If a shop removes a listing, it disappears from carts too.
+  inventory Inventory @relation(fields: [inventoryId], references: [id], onDelete: Cascade)
+
+  /// Adding the same listing twice increases quantity instead of creating a second line.
+  @@unique([cartId, inventoryId])
+  @@index([inventoryId])
+  @@map("cart_items")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Orders
+// ─────────────────────────────────────────────────────────────
+
+/// One checkout by a farmer. It may contain items from several shops.
+/// `status` is the overall state; each shop tracks its own part on OrderItem.status.
+model Order {
+  id          String      @id @default(uuid()) @db.Uuid
+  /// Short human-readable reference shown to users, e.g. "AGM-20260101-0001".
+  orderNumber String      @unique
+  userId      String      @db.Uuid
+  status      OrderStatus @default(PENDING)
+  /// Sum of all item subtotals.
+  totalAmount Decimal     @db.Decimal(10, 2)
+
+  /// Delivery details copied at checkout so later profile changes do not alter old orders.
+  deliveryName    String
+  deliveryPhone   String
+  deliveryAddress String
+  deliveryCity    String
+  deliveryState   String
+  deliveryPincode String
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  /// A user who has orders cannot be deleted (deactivate them instead).
+  user    User        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  items   OrderItem[]
+  payment Payment?
+
+  @@index([userId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("orders")
+}
+
+/// One product bought from one shop within an order.
+/// Name, unit and price are copied ("snapshotted") at checkout, so the order
+/// still shows what was bought even if the catalog or the price changes later.
+model OrderItem {
+  id        String @id @default(uuid()) @db.Uuid
+  orderId   String @db.Uuid
+  shopId    String @db.Uuid
+  productId String @db.Uuid
+
+  /// Snapshots taken at checkout.
+  productName String
+  unit        String
+  unitPrice   Decimal @db.Decimal(10, 2)
+
+  quantity Int
+  /// unitPrice x quantity.
+  subtotal Decimal     @db.Decimal(10, 2)
+  /// Fulfilment state of this item, updated by the shop that sells it.
+  status   OrderStatus @default(PENDING)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  /// Shops and products that appear in orders cannot be deleted.
+  shop    Shop    @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([shopId, status])
+  @@index([productId])
+  @@map("order_items")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Payments
+// ─────────────────────────────────────────────────────────────
+
+/// The payment for an order. Each order has at most one.
+model Payment {
+  id            String        @id @default(uuid()) @db.Uuid
+  orderId       String        @unique @db.Uuid
+  amount        Decimal       @db.Decimal(10, 2)
+  paymentMethod PaymentMethod
+  paymentStatus PaymentStatus @default(PENDING)
+  /// Reference from the payment gateway. Empty for cash on delivery.
+  transactionId String?       @unique
+  paidAt        DateTime?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  /// An order that has a payment record cannot be deleted.
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([paymentStatus])
+  @@map("payments")
+}

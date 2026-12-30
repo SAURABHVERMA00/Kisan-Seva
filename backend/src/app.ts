@@ -9,6 +9,7 @@ import { categoryAdminRouter } from './modules/categories/category.admin.routes'
 import { categoryRouter } from './modules/categories/category.routes';
 import { inventoryRouter } from './modules/inventory/inventory.routes';
 import { orderRouter } from './modules/orders/order.routes';
+import { notificationRouter } from './modules/notifications/notification.routes';
 import { shopOrderRouter } from './modules/orders/shop-order.routes';
 import { paymentAdminRouter } from './modules/payments/payment.admin.routes';
 import { paymentRouter } from './modules/payments/payment.routes';
@@ -71,7 +72,8 @@ export function createApp() {
   app.use('/api/payments', paymentRouter);
   app.use('/api/admin/payments', paymentAdminRouter);
 
-  // More feature routers (notifications, ...) will be mounted here in later steps.
+  // Notifications: every logged-in user reads and manages their own.
+  app.use('/api/notifications', notificationRouter);
 
   // These two must stay last: first the 404 for unmatched routes, then the error handler.
   app.use(notFound);

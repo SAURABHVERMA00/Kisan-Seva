@@ -6,6 +6,10 @@ import { AppError, type FieldError } from '../../utils/AppError';
 import { buildPagination, toSkipTake } from '../../utils/pagination';
 import { getAvailableQuantity, getUnavailableReason } from '../inventory/inventory.availability';
 import { reserveStock } from '../inventory/inventory.stock';
+import {
+  checkLowStockInTransaction,
+  notifyOrderPlaced,
+} from '../notifications/notification.events';
 import { CANCELLABLE_STATUSES, getPaymentDeadline } from './order.rules';
 import { cancelShopOrder, orderItemSelect, syncOrderStatus, toOrderItemView } from './order.shared';
 import type { CancelOrderInput, CheckoutInput, ListOrdersQuery } from './order.types';
@@ -239,6 +243,8 @@ async function placeOrder(userId: string, input: CheckoutInput) {
           );
         }
         pricedLines.push({ line, unitPrice, subtotal: unitPrice.mul(line.quantity) });
+        // Reserving may have taken the listing down to its low-stock threshold.
+        await checkLowStockInTransaction(tx, line.inventory.id);
       }
 
       // 6. Group the lines by shop: one ShopOrder per shop.
@@ -306,6 +312,10 @@ async function placeOrder(userId: string, input: CheckoutInput) {
 
       // 8. Only now, with the order safely created, empty the cart.
       await tx.cartItem.deleteMany({ where: { cart: { userId } } });
+
+      // 9. Tell the farmer and each shop. Written in this same transaction, so
+      //    the notifications exist if and only if the order does.
+      await notifyOrderPlaced(tx, order.id);
 
       return toOrderView(order);
     },
@@ -415,7 +425,7 @@ export async function cancelOrder(orderId: string, userId: string, input: Cancel
       : 'Cancelled by the farmer';
 
     for (const shopOrder of cancellable) {
-      const cancelled = await cancelShopOrder(tx, shopOrder, reason);
+      const cancelled = await cancelShopOrder(tx, shopOrder, reason, 'FARMER');
       if (!cancelled) {
         // The shop changed this ShopOrder at the same moment (for example shipped it).
         // Throwing rolls back everything, so nothing is half-cancelled.

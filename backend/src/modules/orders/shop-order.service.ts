@@ -3,6 +3,7 @@ import { Prisma } from '../../generated/prisma/client';
 import { OrderPaymentStatus, ShopOrderStatus } from '../../generated/prisma/enums';
 import { AppError } from '../../utils/AppError';
 import { buildPagination, toSkipTake } from '../../utils/pagination';
+import { notifyShopOrderProgress } from '../notifications/notification.events';
 import { canTransition, SHOP_ORDER_TRANSITIONS } from './order.rules';
 import {
   cancelShopOrder,
@@ -191,6 +192,7 @@ export async function updateShopOrderStatus(
         tx,
         current,
         `Cancelled by the shop: ${input.reason ?? 'no reason given'}`,
+        'SHOP',
       );
       if (!cancelled) {
         throw changedMeanwhile;
@@ -208,6 +210,7 @@ export async function updateShopOrderStatus(
       if (input.status === ShopOrderStatus.SHIPPED) {
         await deductStockForItems(tx, current.items);
       }
+      await notifyShopOrderProgress(tx, current.id, input.status);
     }
 
     await syncOrderStatus(tx, current.orderId);

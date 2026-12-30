@@ -109,6 +109,52 @@ enum RefundStatus {
   FAILED // The gateway refused or could not complete it
 }
 
+/// What a notification is about.
+enum NotificationType {
+  SHOP_APPLICATION_SUBMITTED // To the applicant: we received your application
+  SHOP_REVIEW_REQUIRED // To Super Admins: an application is waiting for review
+  SHOP_APPROVED
+  SHOP_REJECTED
+  SHOP_SUSPENDED
+  SHOP_REACTIVATED
+  ORDER_PLACED // To the farmer: your order was placed
+  NEW_SHOP_ORDER // To a shop owner: your shop received an order
+  ORDER_CONFIRMED
+  ORDER_PROCESSING
+  ORDER_SHIPPED
+  ORDER_DELIVERED
+  ORDER_CANCELLED
+  PAYMENT_SUCCESS
+  PAYMENT_FAILED
+  PAYMENT_REFUNDED
+  PAYMENT_REFUND_FAILED
+  LOW_STOCK_ALERT
+}
+
+/// The record a notification points at, so the frontend can link to it.
+enum NotificationReferenceType {
+  SHOP
+  ORDER
+  SHOP_ORDER
+  PAYMENT
+  REFUND
+  INVENTORY
+}
+
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+  SMS
+}
+
+/// Progress of sending one notification through one external channel.
+enum NotificationDeliveryStatus {
+  PENDING // Waiting to be sent (or to be tried again)
+  SENDING // Being sent right now
+  SENT // The provider accepted it
+  FAILED // Given up
+}
+
 // ─────────────────────────────────────────────────────────────
 // Users
 // ─────────────────────────────────────────────────────────────
@@ -130,15 +176,17 @@ model User {
   updatedAt    DateTime @updatedAt
 
   /// Shops this user owns (SHOP_OWNER).
-  shops            Shop[]   @relation("ShopOwner")
+  shops                  Shop[]                  @relation("ShopOwner")
   /// Shops this user approved or rejected (SUPER_ADMIN).
-  reviewedShops    Shop[]   @relation("ShopReviewer")
+  reviewedShops          Shop[]                  @relation("ShopReviewer")
   /// The farmer's cart (at most one).
-  cart             Cart?
+  cart                   Cart?
   /// Orders placed by this user (FARMER).
-  orders           Order[]
+  orders                 Order[]
   /// Refunds this user asked for (SUPER_ADMIN).
-  refundsRequested Refund[]
+  refundsRequested       Refund[]
+  notifications          Notification[]
+  notificationPreference NotificationPreference?
 
   @@index([role])
   @@map("users")
@@ -276,19 +324,22 @@ model Product {
 /// Available stock is never stored; calculate it as
 ///   stockQuantity - reservedQuantity
 model Inventory {
-  id                String  @id @default(uuid()) @db.Uuid
-  shopId            String  @db.Uuid
-  productId         String  @db.Uuid
+  id                 String    @id @default(uuid()) @db.Uuid
+  shopId             String    @db.Uuid
+  productId          String    @db.Uuid
   /// Selling price of one unit at this shop.
-  price             Decimal @db.Decimal(10, 2)
+  price              Decimal   @db.Decimal(10, 2)
   /// Units physically in the shop.
-  stockQuantity     Int     @default(0)
+  stockQuantity      Int       @default(0)
   /// Units promised to orders that are not completed yet.
-  reservedQuantity  Int     @default(0)
+  reservedQuantity   Int       @default(0)
   /// Warn the shop owner when available stock falls to this level.
-  lowStockThreshold Int     @default(10)
+  lowStockThreshold  Int       @default(10)
   /// Lets the owner take a listing off sale without deleting it.
-  isAvailable       Boolean @default(true)
+  isAvailable        Boolean   @default(true)
+  /// Set when a low-stock alert is sent, cleared when stock recovers. While it
+  /// is set, no further alert is sent, so the owner gets one alert per dip.
+  lowStockNotifiedAt DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -563,4 +614,100 @@ model PaymentWebhookEvent {
   createdAt DateTime @default(now())
 
   @@map("payment_webhook_events")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Notifications
+// ─────────────────────────────────────────────────────────────
+
+/// One message for one user. Every row is an IN-APP notification: it is what the
+/// user sees in their notification list. If the same message should also go out
+/// by email or SMS, that is tracked per channel in NotificationDelivery.
+///
+/// Only a short text and a pointer to the record are stored: no addresses,
+/// phone numbers or payment identifiers.
+model Notification {
+  id      String           @id @default(uuid()) @db.Uuid
+  userId  String           @db.Uuid
+  type    NotificationType
+  title   String
+  message String
+
+  /// What the notification is about, e.g. ORDER + the order's ID.
+  referenceType NotificationReferenceType?
+  referenceId   String?                    @db.Uuid
+
+  /// Identifies the business event, e.g. "PAYMENT_SUCCESS:ORDER:<id>". Together
+  /// with userId it is unique, so the same event can never notify a user twice,
+  /// however often a request or webhook is repeated.
+  dedupeKey String
+
+  isRead    Boolean   @default(false)
+  readAt    DateTime?
+  /// Set when the user deletes the notification. The row is kept (hidden), so
+  /// history is preserved and the event still cannot be notified a second time.
+  deletedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user       User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deliveries NotificationDelivery[]
+
+  @@unique([userId, dedupeKey])
+  /// The user's list, newest first.
+  @@index([userId, createdAt])
+  /// The unread count and the read/unread filter.
+  @@index([userId, isRead, createdAt])
+  @@map("notifications")
+}
+
+/// One attempt to send a notification through an external channel (EMAIL or SMS).
+/// Rows are written together with the notification and sent afterwards, so a
+/// slow or broken provider never delays or undoes the business operation.
+/// Only created when a provider for that channel is configured.
+model NotificationDelivery {
+  id             String                     @id @default(uuid()) @db.Uuid
+  notificationId String                     @db.Uuid
+  channel        NotificationChannel
+  status         NotificationDeliveryStatus @default(PENDING)
+  /// Which provider sent it, e.g. "smtp" or "twilio".
+  provider       String?
+  attempts       Int                        @default(0)
+  /// Short reason for the last failure. Never the message or credentials.
+  lastError      String?
+  sentAt         DateTime?
+  createdAt      DateTime                   @default(now())
+  updatedAt      DateTime                   @updatedAt
+
+  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  /// At most one email and one SMS per notification.
+  @@unique([notificationId, channel])
+  /// For picking up what still has to be sent, oldest first.
+  @@index([status, createdAt])
+  @@map("notification_deliveries")
+}
+
+/// A user's choices about external notifications. No row means the defaults.
+/// In-app notifications are always recorded; these switches control email and SMS.
+model NotificationPreference {
+  id     String @id @default(uuid()) @db.Uuid
+  userId String @unique @db.Uuid
+
+  emailEnabled   Boolean @default(true)
+  smsEnabled     Boolean @default(true)
+  /// Email/SMS about orders (placed, shipped, delivered, cancelled...).
+  orderUpdates   Boolean @default(true)
+  /// Email/SMS about payments and refunds.
+  paymentUpdates Boolean @default(true)
+  /// Offers and marketing. Off unless the user switches it on.
+  promotional    Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("notification_preferences")
 }

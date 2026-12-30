@@ -1,6 +1,7 @@
 import { prisma } from '../../config/prisma';
 import { OrderPaymentStatus, PaymentStatus } from '../../generated/prisma/enums';
 import { AppError } from '../../utils/AppError';
+import { notifyPaymentFailed, notifyPaymentSucceeded } from '../notifications/notification.events';
 import { isOrderPayable } from '../orders/order.rules';
 import { getPaymentGateway, type GatewayPayment } from './payment.gateway';
 import { createPendingRefund, submitRefund, SURPLUS_REFUND_KEY } from './payment.refund';
@@ -42,7 +43,7 @@ export async function recordFailedAttempt(
   gatewayPaymentId: string | null,
   reason: string | null,
 ): Promise<void> {
-  await prisma.payment.updateMany({
+  const { count } = await prisma.payment.updateMany({
     where: {
       id: paymentId,
       paymentStatus: { in: [PaymentStatus.CREATED, PaymentStatus.PENDING, PaymentStatus.FAILED] },
@@ -53,6 +54,11 @@ export async function recordFailedAttempt(
       failureReason: shorten(reason ?? 'The payment could not be completed'),
     },
   });
+
+  // Only reached with what the gateway reported (its API or a verified webhook).
+  if (count > 0) {
+    await notifyPaymentFailed(paymentId, gatewayPaymentId);
+  }
 }
 
 /**
@@ -191,6 +197,9 @@ export async function reconcileGatewayPayment(
         where: { id: local.orderId },
         data: { paymentStatus: OrderPaymentStatus.PAID, paidAt },
       });
+      // The only place a payment-success notification is created: here, after
+      // the gateway confirmed the payment, in the transaction that marks it paid.
+      await notifyPaymentSucceeded(tx, local.orderId);
       return { outcome: 'PAID' as const, refundId: null };
     }
 

@@ -2,6 +2,7 @@ import { prisma } from '../../config/prisma';
 import { Prisma } from '../../generated/prisma/client';
 import { ShopStatus, UserRole } from '../../generated/prisma/enums';
 import { AppError } from '../../utils/AppError';
+import { notifyShopAwaitingReview } from '../notifications/notification.events';
 import type { AuthUser } from '../../utils/getAuthUser';
 import { AWAITING_REVIEW, FIELDS_REQUIRING_REAPPROVAL, MAX_DOCUMENTS_PER_SHOP } from './shop.rules';
 import type { DocumentInput, RegisterShopInput, UpdateShopInput } from './shop.types';
@@ -156,7 +157,7 @@ export async function registerShop(ownerId: string, input: RegisterShopInput) {
     await assertShopNameIsFree(tx, ownerId, shopData.shopName, shopData.pincode);
     await assertDocumentNumbersAreFree(tx, ownerId, documents);
 
-    return tx.shop.create({
+    const shop = await tx.shop.create({
       data: {
         ...shopData,
         ownerId,
@@ -166,6 +167,9 @@ export async function registerShop(ownerId: string, input: RegisterShopInput) {
       },
       select: shopWithDocumentsSelect,
     });
+
+    await notifyShopAwaitingReview(tx, shop, 'submitted');
+    return shop;
   });
 }
 
@@ -234,6 +238,10 @@ export async function updateShop(shopId: string, ownerId: string, input: UpdateS
       select: shopSelect,
     });
 
+    if (requiresReapproval) {
+      await notifyShopAwaitingReview(tx, updated, 'changed');
+    }
+
     return { shop: updated, requiresReapproval };
   });
 }
@@ -249,11 +257,14 @@ export async function resubmitShop(shopId: string, ownerId: string) {
     await assertNoApplicationAwaitingReview(tx, ownerId, shop.id);
     await assertShopNameIsFree(tx, ownerId, shop.shopName, shop.pincode, shop.id);
 
-    return tx.shop.update({
+    const resubmitted = await tx.shop.update({
       where: { id: shop.id },
       data: { status: ShopStatus.PENDING, rejectionReason: null },
       select: shopSelect,
     });
+
+    await notifyShopAwaitingReview(tx, resubmitted, 'resubmitted');
+    return resubmitted;
   });
 }
 

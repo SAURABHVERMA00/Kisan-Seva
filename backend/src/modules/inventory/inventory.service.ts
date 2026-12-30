@@ -2,6 +2,7 @@ import { prisma } from '../../config/prisma';
 import { Prisma } from '../../generated/prisma/client';
 import { UserRole } from '../../generated/prisma/enums';
 import { AppError } from '../../utils/AppError';
+import { checkLowStock } from '../notifications/notification.events';
 import type { AuthUser } from '../../utils/getAuthUser';
 import { buildPagination, toSkipTake } from '../../utils/pagination';
 import { VISIBLE_PRODUCT } from '../products/product.service';
@@ -375,6 +376,8 @@ export async function createInventory(user: AuthUser, input: CreateInventoryInpu
       },
       select: managerSelect,
     });
+    // A listing can start out at or below its own threshold.
+    await checkLowStock(row.id);
     return toManagerView(row);
   } catch (err) {
     // Two identical requests at once: the unique (shopId, productId) constraint catches it.
@@ -428,6 +431,8 @@ export async function updateInventory(
   if (count === 0) {
     throw stockTooLow(updated.reservedQuantity);
   }
+  // Stock, threshold or the on/off switch may have changed: alert, or re-arm the alert.
+  await checkLowStock(inventoryId);
   return toManagerView(updated);
 }
 

@@ -16,9 +16,9 @@ The backend is a **modular monolith**: one deployable application, with each bus
 in its own folder under `src/modules/`. This keeps things simple today and makes it possible
 to split a module into its own service later.
 
-> **Current status: Step 9 (payments).** Authentication, shop approval, the catalog,
-> inventory, carts, multi-shop orders and Razorpay payments are in place. Notifications are
-> not built yet.
+> **Current status: Step 10 (notifications).** Authentication, shop approval, the catalog,
+> inventory, carts, multi-shop orders, Razorpay payments and notifications are in place.
+> The backend modules planned so far are complete.
 
 ## Technology stack
 
@@ -106,7 +106,7 @@ backend/
 │   │   ├── cart/
 │   │   ├── orders/
 │   │   ├── payments/            # Razorpay payments, webhook, expiry, refunds
-│   │   └── notifications/
+│   │   └── notifications/       # In-app notifications, email/SMS delivery
 │   ├── middleware/
 │   │   ├── authenticate.ts      # Checks the JWT, sets req.user
 │   │   ├── authorize.ts         # Checks the user's role
@@ -190,6 +190,9 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 Anyone who knows this secret can create valid tokens for any user, so keep it out of Git and
 use a different one in production. Changing it logs everyone out.
 
+Email and SMS notifications have their own optional variables (`EMAIL_PROVIDER`, `SMTP_*`,
+`SMS_PROVIDER`, `TWILIO_*`); see [Email and SMS configuration](#email-and-sms-configuration).
+
 The Razorpay variables are explained under [Payments](#payments). Without them the API
 runs normally and only the payment endpoints answer `503`.
 
@@ -256,73 +259,79 @@ Validation errors (400) also list the problem with each field:
 
 ### Endpoints
 
-| Method | Path                                             | Access                          | Description                                    |
-| ------ | ------------------------------------------------ | ------------------------------- | ---------------------------------------------- |
-| GET    | `/api/health`                                    | Public                          | Health check                                   |
-| POST   | `/api/auth/register`                             | Public                          | Create a farmer account                        |
-| POST   | `/api/auth/login`                                | Public                          | Log in and get an access token                 |
-| GET    | `/api/auth/me`                                   | Logged in                       | The current user's profile                     |
-| POST   | `/api/auth/logout`                               | Logged in                       | Log out (see limitation below)                 |
-| POST   | `/api/shops/register`                            | FARMER, SHOP_OWNER              | Apply to open a shop                           |
-| GET    | `/api/shops/my-shops`                            | FARMER, SHOP_OWNER              | Your shops and applications                    |
-| GET    | `/api/shops/:shopId`                             | Owner of the shop, SUPER_ADMIN  | Shop details with documents                    |
-| PATCH  | `/api/shops/:shopId`                             | Owner of the shop               | Update shop details                            |
-| POST   | `/api/shops/:shopId/resubmit`                    | Owner of the shop               | Resubmit a rejected application                |
-| GET    | `/api/shops/:shopId/documents`                   | Owner of the shop, SUPER_ADMIN  | List document metadata                         |
-| POST   | `/api/shops/:shopId/documents`                   | Owner of the shop               | Add a document                                 |
-| DELETE | `/api/shops/:shopId/documents/:documentId`       | Owner of the shop               | Remove a document                              |
-| GET    | `/api/admin/shops`                               | SUPER_ADMIN                     | List and search shops                          |
-| GET    | `/api/admin/shops/:shopId`                       | SUPER_ADMIN                     | Shop, owner and documents                      |
-| PATCH  | `/api/admin/shops/:shopId/review`                | SUPER_ADMIN                     | Mark as under review                           |
-| PATCH  | `/api/admin/shops/:shopId/approve`               | SUPER_ADMIN                     | Approve                                        |
-| PATCH  | `/api/admin/shops/:shopId/reject`                | SUPER_ADMIN                     | Reject with a reason                           |
-| PATCH  | `/api/admin/shops/:shopId/suspend`               | SUPER_ADMIN                     | Suspend with a reason                          |
-| PATCH  | `/api/admin/shops/:shopId/reactivate`            | SUPER_ADMIN                     | Reactivate a suspended shop                    |
-| PATCH  | `/api/admin/shops/:shopId/documents/:documentId` | SUPER_ADMIN                     | Verify or reject a document                    |
-| GET    | `/api/categories`                                | Public                          | Browse active categories                       |
-| GET    | `/api/categories/:categoryId`                    | Public                          | A category and its active products             |
-| GET    | `/api/products`                                  | Public                          | Browse, search and filter active products      |
-| GET    | `/api/products/:productId`                       | Public                          | Product details                                |
-| GET    | `/api/admin/categories`                          | SUPER_ADMIN                     | All categories, including inactive             |
-| POST   | `/api/admin/categories`                          | SUPER_ADMIN                     | Create a category                              |
-| GET    | `/api/admin/categories/:categoryId`              | SUPER_ADMIN                     | Any category with its products                 |
-| PATCH  | `/api/admin/categories/:categoryId`              | SUPER_ADMIN                     | Update, activate or deactivate a category      |
-| DELETE | `/api/admin/categories/:categoryId`              | SUPER_ADMIN                     | Delete an unused category                      |
-| GET    | `/api/admin/products`                            | SUPER_ADMIN                     | All products, including inactive               |
-| POST   | `/api/admin/products`                            | SUPER_ADMIN                     | Create a product                               |
-| GET    | `/api/admin/products/:productId`                 | SUPER_ADMIN                     | Any product                                    |
-| PATCH  | `/api/admin/products/:productId`                 | SUPER_ADMIN                     | Update a product                               |
-| PATCH  | `/api/admin/products/:productId/deactivate`      | SUPER_ADMIN                     | Hide a product                                 |
-| PATCH  | `/api/admin/products/:productId/activate`        | SUPER_ADMIN                     | Show a product again                           |
-| GET    | `/api/inventory`                                 | Public                          | Browse what is on sale across all shops        |
-| POST   | `/api/inventory`                                 | SHOP_OWNER (own approved shop)  | Add a catalog product to a shop                |
-| GET    | `/api/inventory/shop/:shopId`                    | Owner of the shop, SUPER_ADMIN  | A shop's full inventory                        |
-| GET    | `/api/inventory/shop/:shopId/low-stock`          | Owner of the shop, SUPER_ADMIN  | Items running low                              |
-| GET    | `/api/inventory/:inventoryId`                    | Owner of the shop, SUPER_ADMIN  | One inventory item                             |
-| PATCH  | `/api/inventory/:inventoryId`                    | Owner of the shop, SUPER_ADMIN  | Change price, stock, threshold or availability |
-| DELETE | `/api/inventory/:inventoryId`                    | Owner of the shop, SUPER_ADMIN  | Remove a listing                               |
-| GET    | `/api/cart`                                      | FARMER                          | Your cart with current prices and stock        |
-| POST   | `/api/cart/items`                                | FARMER                          | Add a listing to your cart                     |
-| PATCH  | `/api/cart/items/:itemId`                        | FARMER                          | Change a line's quantity                       |
-| DELETE | `/api/cart/items/:itemId`                        | FARMER                          | Remove a line                                  |
-| DELETE | `/api/cart`                                      | FARMER                          | Empty your cart                                |
-| POST   | `/api/orders/checkout`                           | FARMER                          | Turn the cart into an order                    |
-| GET    | `/api/orders`                                    | FARMER, SHOP_OWNER (own orders) | Orders you placed                              |
-| GET    | `/api/orders/:orderId`                           | FARMER, SHOP_OWNER (own orders) | One order with its shop orders and items       |
-| PATCH  | `/api/orders/:orderId/cancel`                    | FARMER, SHOP_OWNER (own orders) | Cancel what has not shipped                    |
-| GET    | `/api/shop-orders`                               | SHOP_OWNER (own shops)          | Orders your shops must fulfil                  |
-| GET    | `/api/shop-orders/:shopOrderId`                  | SHOP_OWNER (own shops)          | One shop order                                 |
-| PATCH  | `/api/shop-orders/:shopOrderId/status`           | SHOP_OWNER (own shops)          | Move a shop order to its next status           |
-| POST   | `/api/payments/initiate`                         | FARMER (own orders)             | Start paying for an order                      |
-| POST   | `/api/payments/verify`                           | FARMER (own orders)             | Confirm a payment made in Razorpay's form      |
-| GET    | `/api/payments/order/:orderId`                   | FARMER, SHOP_OWNER (own orders) | Payment history of an order                    |
-| POST   | `/api/payments/webhook`                          | Razorpay (signature, no login)  | Payment and refund events from Razorpay        |
-| GET    | `/api/admin/payments`                            | SUPER_ADMIN                     | All payments, optionally by status             |
-| POST   | `/api/admin/payments/:paymentId/refunds`         | SUPER_ADMIN                     | Refund part or all of a payment                |
-| GET    | `/api/demo/admin`                                | SUPER_ADMIN                     | Temporary role example                         |
-| GET    | `/api/demo/shop-owner`                           | SHOP_OWNER                      | Temporary role example                         |
-| GET    | `/api/demo/farmer`                               | FARMER                          | Temporary role example                         |
-| GET    | `/api/demo/admin-or-shop-owner`                  | SUPER_ADMIN or SHOP_OWNER       | Temporary role example                         |
+| Method     | Path                                             | Access                          | Description                                    |
+| ---------- | ------------------------------------------------ | ------------------------------- | ---------------------------------------------- |
+| GET        | `/api/health`                                    | Public                          | Health check                                   |
+| POST       | `/api/auth/register`                             | Public                          | Create a farmer account                        |
+| POST       | `/api/auth/login`                                | Public                          | Log in and get an access token                 |
+| GET        | `/api/auth/me`                                   | Logged in                       | The current user's profile                     |
+| POST       | `/api/auth/logout`                               | Logged in                       | Log out (see limitation below)                 |
+| POST       | `/api/shops/register`                            | FARMER, SHOP_OWNER              | Apply to open a shop                           |
+| GET        | `/api/shops/my-shops`                            | FARMER, SHOP_OWNER              | Your shops and applications                    |
+| GET        | `/api/shops/:shopId`                             | Owner of the shop, SUPER_ADMIN  | Shop details with documents                    |
+| PATCH      | `/api/shops/:shopId`                             | Owner of the shop               | Update shop details                            |
+| POST       | `/api/shops/:shopId/resubmit`                    | Owner of the shop               | Resubmit a rejected application                |
+| GET        | `/api/shops/:shopId/documents`                   | Owner of the shop, SUPER_ADMIN  | List document metadata                         |
+| POST       | `/api/shops/:shopId/documents`                   | Owner of the shop               | Add a document                                 |
+| DELETE     | `/api/shops/:shopId/documents/:documentId`       | Owner of the shop               | Remove a document                              |
+| GET        | `/api/admin/shops`                               | SUPER_ADMIN                     | List and search shops                          |
+| GET        | `/api/admin/shops/:shopId`                       | SUPER_ADMIN                     | Shop, owner and documents                      |
+| PATCH      | `/api/admin/shops/:shopId/review`                | SUPER_ADMIN                     | Mark as under review                           |
+| PATCH      | `/api/admin/shops/:shopId/approve`               | SUPER_ADMIN                     | Approve                                        |
+| PATCH      | `/api/admin/shops/:shopId/reject`                | SUPER_ADMIN                     | Reject with a reason                           |
+| PATCH      | `/api/admin/shops/:shopId/suspend`               | SUPER_ADMIN                     | Suspend with a reason                          |
+| PATCH      | `/api/admin/shops/:shopId/reactivate`            | SUPER_ADMIN                     | Reactivate a suspended shop                    |
+| PATCH      | `/api/admin/shops/:shopId/documents/:documentId` | SUPER_ADMIN                     | Verify or reject a document                    |
+| GET        | `/api/categories`                                | Public                          | Browse active categories                       |
+| GET        | `/api/categories/:categoryId`                    | Public                          | A category and its active products             |
+| GET        | `/api/products`                                  | Public                          | Browse, search and filter active products      |
+| GET        | `/api/products/:productId`                       | Public                          | Product details                                |
+| GET        | `/api/admin/categories`                          | SUPER_ADMIN                     | All categories, including inactive             |
+| POST       | `/api/admin/categories`                          | SUPER_ADMIN                     | Create a category                              |
+| GET        | `/api/admin/categories/:categoryId`              | SUPER_ADMIN                     | Any category with its products                 |
+| PATCH      | `/api/admin/categories/:categoryId`              | SUPER_ADMIN                     | Update, activate or deactivate a category      |
+| DELETE     | `/api/admin/categories/:categoryId`              | SUPER_ADMIN                     | Delete an unused category                      |
+| GET        | `/api/admin/products`                            | SUPER_ADMIN                     | All products, including inactive               |
+| POST       | `/api/admin/products`                            | SUPER_ADMIN                     | Create a product                               |
+| GET        | `/api/admin/products/:productId`                 | SUPER_ADMIN                     | Any product                                    |
+| PATCH      | `/api/admin/products/:productId`                 | SUPER_ADMIN                     | Update a product                               |
+| PATCH      | `/api/admin/products/:productId/deactivate`      | SUPER_ADMIN                     | Hide a product                                 |
+| PATCH      | `/api/admin/products/:productId/activate`        | SUPER_ADMIN                     | Show a product again                           |
+| GET        | `/api/inventory`                                 | Public                          | Browse what is on sale across all shops        |
+| POST       | `/api/inventory`                                 | SHOP_OWNER (own approved shop)  | Add a catalog product to a shop                |
+| GET        | `/api/inventory/shop/:shopId`                    | Owner of the shop, SUPER_ADMIN  | A shop's full inventory                        |
+| GET        | `/api/inventory/shop/:shopId/low-stock`          | Owner of the shop, SUPER_ADMIN  | Items running low                              |
+| GET        | `/api/inventory/:inventoryId`                    | Owner of the shop, SUPER_ADMIN  | One inventory item                             |
+| PATCH      | `/api/inventory/:inventoryId`                    | Owner of the shop, SUPER_ADMIN  | Change price, stock, threshold or availability |
+| DELETE     | `/api/inventory/:inventoryId`                    | Owner of the shop, SUPER_ADMIN  | Remove a listing                               |
+| GET        | `/api/cart`                                      | FARMER                          | Your cart with current prices and stock        |
+| POST       | `/api/cart/items`                                | FARMER                          | Add a listing to your cart                     |
+| PATCH      | `/api/cart/items/:itemId`                        | FARMER                          | Change a line's quantity                       |
+| DELETE     | `/api/cart/items/:itemId`                        | FARMER                          | Remove a line                                  |
+| DELETE     | `/api/cart`                                      | FARMER                          | Empty your cart                                |
+| POST       | `/api/orders/checkout`                           | FARMER                          | Turn the cart into an order                    |
+| GET        | `/api/orders`                                    | FARMER, SHOP_OWNER (own orders) | Orders you placed                              |
+| GET        | `/api/orders/:orderId`                           | FARMER, SHOP_OWNER (own orders) | One order with its shop orders and items       |
+| PATCH      | `/api/orders/:orderId/cancel`                    | FARMER, SHOP_OWNER (own orders) | Cancel what has not shipped                    |
+| GET        | `/api/shop-orders`                               | SHOP_OWNER (own shops)          | Orders your shops must fulfil                  |
+| GET        | `/api/shop-orders/:shopOrderId`                  | SHOP_OWNER (own shops)          | One shop order                                 |
+| PATCH      | `/api/shop-orders/:shopOrderId/status`           | SHOP_OWNER (own shops)          | Move a shop order to its next status           |
+| POST       | `/api/payments/initiate`                         | FARMER (own orders)             | Start paying for an order                      |
+| POST       | `/api/payments/verify`                           | FARMER (own orders)             | Confirm a payment made in Razorpay's form      |
+| GET        | `/api/payments/order/:orderId`                   | FARMER, SHOP_OWNER (own orders) | Payment history of an order                    |
+| POST       | `/api/payments/webhook`                          | Razorpay (signature, no login)  | Payment and refund events from Razorpay        |
+| GET        | `/api/admin/payments`                            | SUPER_ADMIN                     | All payments, optionally by status             |
+| POST       | `/api/admin/payments/:paymentId/refunds`         | SUPER_ADMIN                     | Refund part or all of a payment                |
+| GET        | `/api/notifications`                             | Any logged-in user              | Your notifications, newest first               |
+| GET        | `/api/notifications/unread-count`                | Any logged-in user              | How many are unread                            |
+| PATCH      | `/api/notifications/:notificationId/read`        | Any logged-in user              | Mark one as read                               |
+| PATCH      | `/api/notifications/read-all`                    | Any logged-in user              | Mark all as read                               |
+| DELETE     | `/api/notifications/:notificationId`             | Any logged-in user              | Remove one from your list                      |
+| GET, PATCH | `/api/notifications/preferences`                 | Any logged-in user              | Email/SMS preferences                          |
+| GET        | `/api/demo/admin`                                | SUPER_ADMIN                     | Temporary role example                         |
+| GET        | `/api/demo/shop-owner`                           | SHOP_OWNER                      | Temporary role example                         |
+| GET        | `/api/demo/farmer`                               | FARMER                          | Temporary role example                         |
+| GET        | `/api/demo/admin-or-shop-owner`                  | SUPER_ADMIN or SHOP_OWNER       | Temporary role example                         |
 
 Status codes used: `200` OK, `201` created, `400` invalid input, `401` not logged in or bad
 token, `403` logged in but not allowed, `404` not found, `409` already exists or not possible in the
@@ -2475,6 +2484,296 @@ Migration `20261230200000_payments`:
 - CHECK constraints: a payment's refunded amount stays between 0 and its amount; a refund's
   amount is positive.
 
+## Notifications
+
+### Architecture
+
+Users are told about things that happen to their shops, orders, payments and stock.
+
+| Channel  | Status                                                                      |
+| -------- | --------------------------------------------------------------------------- |
+| `IN_APP` | **Always on.** Stored in the database and read through `/api/notifications` |
+| `EMAIL`  | Built, **off until configured** (`EMAIL_PROVIDER=smtp`)                     |
+| `SMS`    | Built, **off until configured** (`SMS_PROVIDER=twilio`)                     |
+
+With the default settings no email or SMS is attempted, and nothing is recorded as sent.
+
+```text
+order / payment / shop / inventory code
+        │  one line, e.g. notifyOrderPlaced(tx, orderId)
+        ▼
+notification.events.ts     who is told what, in which words
+        ▼
+notification.service.ts    inserts rows IN THE CALLER'S TRANSACTION
+        ├── notifications              the in-app notification (always)
+        └── notification_deliveries    one row per email / SMS still to send
+                    │   (after the transaction has committed)
+                    ▼
+notification.delivery.ts   picks up PENDING rows, calls the provider
+        ├── notification.email.ts      EmailProvider  (SMTP)
+        └── notification.sms.ts        SmsProvider    (Twilio)
+```
+
+| File                                                                      | Responsibility                                         |
+| ------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `notification.events.ts`                                                  | One function per business event: recipients and text   |
+| `notification.service.ts`                                                 | Creating, listing, marking read, deleting, preferences |
+| `notification.delivery.ts`                                                | Sending queued emails and SMS, with retries            |
+| `notification.email.ts`, `notification.sms.ts`                            | Provider interfaces and implementations                |
+| `notification.routes.ts`, `.controller.ts`, `.validation.ts`, `.types.ts` | The API                                                |
+
+Three rules the design guarantees:
+
+- **No notification for something that did not happen.** The rows are written in the same
+  database transaction as the order, payment or status change. If that is rolled back, so
+  are they. Email and SMS are sent from rows read back from the database, so they can only
+  exist for committed work.
+- **A notification problem never undoes business work.** Creation runs inside a database
+  _savepoint_: if it fails, only the notification is undone and the failure is logged; the
+  order or payment carries on. Sending happens later and outside the transaction, so a slow
+  or broken provider cannot delay or fail a checkout.
+- **Business code stays clean.** Controllers and services never build titles, pick
+  recipients or call providers. They call one function in `notification.events.ts`.
+
+This "write a row now, send it afterwards" approach is known as an _outbox_. It was chosen
+over sending directly from the request because it is the only simple way to get both rules
+above without a message queue. It costs one small table and a timer.
+
+### Notification types and triggers
+
+| Type                         | Sent to                   | When                                                                                                                                                                       |
+| ---------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SHOP_APPLICATION_SUBMITTED` | Applicant                 | Application submitted, resubmitted, or sent back for re-approval after a key detail changed                                                                                |
+| `SHOP_REVIEW_REQUIRED`       | Every active Super Admin  | The same three moments                                                                                                                                                     |
+| `SHOP_APPROVED`              | Shop owner                | Super Admin approves                                                                                                                                                       |
+| `SHOP_REJECTED`              | Shop owner                | Super Admin rejects (reason included)                                                                                                                                      |
+| `SHOP_SUSPENDED`             | Shop owner                | Super Admin suspends (reason included)                                                                                                                                     |
+| `SHOP_REACTIVATED`           | Shop owner                | Super Admin reactivates                                                                                                                                                    |
+| `ORDER_PLACED`               | Farmer                    | Checkout succeeds                                                                                                                                                          |
+| `NEW_SHOP_ORDER`             | Each shop's owner         | Checkout succeeds (their own shop order only)                                                                                                                              |
+| `ORDER_CONFIRMED`            | Farmer                    | A shop confirms its part                                                                                                                                                   |
+| `ORDER_PROCESSING`           | Farmer                    | A shop starts preparing its part                                                                                                                                           |
+| `ORDER_SHIPPED`              | Farmer                    | A shop ships its part                                                                                                                                                      |
+| `ORDER_DELIVERED`            | Farmer                    | A shop marks its part delivered                                                                                                                                            |
+| `ORDER_CANCELLED`            | Farmer and/or shop owner  | A shop order is cancelled. Everyone involved **except whoever cancelled** is told: the shop if the farmer cancelled, the farmer if the shop did, both if it expired unpaid |
+| `PAYMENT_SUCCESS`            | Farmer; each shop's owner | The order is marked `PAID`                                                                                                                                                 |
+| `PAYMENT_FAILED`             | Farmer                    | Razorpay reports a failed attempt                                                                                                                                          |
+| `PAYMENT_REFUNDED`           | Farmer                    | Razorpay confirms a refund as processed                                                                                                                                    |
+| `PAYMENT_REFUND_FAILED`      | Farmer; Super Admins      | Razorpay rejects or fails a refund                                                                                                                                         |
+| `LOW_STOCK_ALERT`            | Shop owner                | Available stock falls to the listing's `lowStockThreshold`                                                                                                                 |
+
+`READY_FOR_DISPATCH` is an internal step of the shop and is not announced.
+
+**Multi-shop orders.** A shop owner is only ever told about their own shop order: its
+order number, their shop's name and their subtotal. The other shops and the order's total
+never appear in their notifications.
+
+**Payments.** `PAYMENT_SUCCESS` is created in exactly one place: inside the transaction in
+`payment.reconcile.ts` that marks the order paid, which runs only after Razorpay's API has
+confirmed the payment. Nothing the browser sends can create it. `PAYMENT_FAILED` likewise
+only follows what Razorpay reported (its API or a verified webhook).
+
+Each notification carries a `reference` (`SHOP`, `ORDER`, `SHOP_ORDER`, `PAYMENT`,
+`INVENTORY` plus an ID) so a frontend can open the right page. Only short text and that
+pointer are stored: no addresses, phone numbers or payment identifiers.
+
+### Deduplication
+
+`notifications` has a unique index on `(userId, dedupeKey)`, and rows are inserted with
+`ON CONFLICT DO NOTHING`. The key names the business event, so however often a request or
+webhook is repeated, the second insert does nothing. The database enforces this, not
+application memory, so it holds across restarts and several server instances.
+
+| Event                          | Key                                   | Effect                                          |
+| ------------------------------ | ------------------------------------- | ----------------------------------------------- |
+| Order placed                   | `ORDER_PLACED:ORDER:<orderId>`        | Once per order                                  |
+| New shop order, shop cancelled | `<TYPE>:SHOP_ORDER:<shopOrderId>`     | Once per shop order                             |
+| Confirmed / shipped / …        | `<TYPE>:SHOP_ORDER:<shopOrderId>`     | Once per status per shop order                  |
+| Payment success                | `PAYMENT_SUCCESS:ORDER:<orderId>`     | Once per order, whatever verify and webhooks do |
+| Payment failed                 | `PAYMENT_FAILED:<gateway payment id>` | Once per failed attempt                         |
+| Refund processed / failed      | `<TYPE>:REFUND:<refundId>`            | Once per refund                                 |
+| Shop decisions, low stock      | a fresh key each time                 | These can legitimately repeat; see below        |
+
+Shop decisions can happen more than once (a shop can be suspended twice), so they get a
+fresh key. Repeats are already impossible there because the status check refuses the second
+identical action with `409`.
+
+**Low stock** uses a flag instead: `inventory.lowStockNotifiedAt`. When available stock is
+at or below the threshold and the flag is empty, one `UPDATE … WHERE` sets it and one alert
+is sent. While it is set, nothing more is sent, however many orders or edits follow. When
+stock rises above the threshold (restock or cancellation) the flag is cleared, so the next
+dip alerts again. The result is **one alert per dip**.
+
+**Deleting** a notification hides it (`deletedAt`) rather than erasing the row. History is
+kept, and the same event cannot reappear as a new notification.
+
+**Email and SMS** cannot be duplicated either: there is at most one delivery row per
+notification and channel, and a row is claimed (`PENDING → SENDING`) with a conditional
+update before it is sent.
+
+### In-app notification endpoints
+
+All require a login and work for every role. A user only ever reaches their own
+notifications; someone else's ID returns `404`.
+
+| Method | Path                                      | Purpose                        |
+| ------ | ----------------------------------------- | ------------------------------ |
+| GET    | `/api/notifications`                      | List, newest first             |
+| GET    | `/api/notifications/unread-count`         | Number of unread notifications |
+| PATCH  | `/api/notifications/:notificationId/read` | Mark one as read               |
+| PATCH  | `/api/notifications/read-all`             | Mark all as read               |
+| DELETE | `/api/notifications/:notificationId`      | Remove one from your list      |
+| GET    | `/api/notifications/preferences`          | Your email/SMS preferences     |
+| PATCH  | `/api/notifications/preferences`          | Change them                    |
+
+```bash
+# Optional: page, limit (max 100), isRead=true|false, type=ORDER_SHIPPED
+curl "http://localhost:5000/api/notifications?isRead=false&limit=2" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+```
+
+```json
+{
+  "success": true,
+  "message": "Notifications fetched successfully",
+  "data": {
+    "notifications": [
+      {
+        "id": "e87502ff-9c4c-4a7c-a4cb-d8fc9d1e579f",
+        "type": "PAYMENT_SUCCESS",
+        "title": "Payment received",
+        "message": "We received your payment of Rs 2161.75 for order AGM-20261230-3UNHBG.",
+        "reference": { "type": "ORDER", "id": "fb2159d2-e54b-4399-9807-2c52e8d07828" },
+        "isRead": false,
+        "readAt": null,
+        "createdAt": "2026-12-30T12:33:52.557Z"
+      },
+      {
+        "id": "c5e0ab9f-0d33-4adf-8ee8-9a870ed905a4",
+        "type": "ORDER_PLACED",
+        "title": "Order placed",
+        "message": "Your order AGM-20261230-3UNHBG for Rs 2161.75 has been placed. Complete the payment to confirm it.",
+        "reference": { "type": "ORDER", "id": "fb2159d2-e54b-4399-9807-2c52e8d07828" },
+        "isRead": false,
+        "readAt": null,
+        "createdAt": "2026-12-30T12:31:10.102Z"
+      }
+    ],
+    "unreadCount": 2,
+    "pagination": { "page": 1, "limit": 2, "total": 2, "totalPages": 1 }
+  }
+}
+```
+
+```bash
+curl http://localhost:5000/api/notifications/unread-count \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+# {"success":true,"message":"Unread count fetched successfully","data":{"unreadCount":2}}
+
+curl -X PATCH http://localhost:5000/api/notifications/NOTIFICATION_ID/read \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+# {"success":true,"message":"Notification marked as read","data":{"notification":{...,"isRead":true}}}
+
+curl -X PATCH http://localhost:5000/api/notifications/read-all \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+# {"success":true,"message":"All notifications marked as read","data":{"updatedCount":2}}
+
+curl -X DELETE http://localhost:5000/api/notifications/NOTIFICATION_ID \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+# {"success":true,"message":"Notification deleted","data":null}
+```
+
+### Preferences
+
+```bash
+curl -X PATCH http://localhost:5000/api/notifications/preferences \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"smsEnabled":false}'
+```
+
+| Preference       | Default | Effect                                                                                                                              |
+| ---------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `emailEnabled`   | `true`  | Receive emails at all                                                                                                               |
+| `smsEnabled`     | `true`  | Receive SMS at all                                                                                                                  |
+| `orderUpdates`   | `true`  | Email/SMS about orders                                                                                                              |
+| `paymentUpdates` | `true`  | Email/SMS about payments and refunds                                                                                                |
+| `promotional`    | `false` | Marketing. **Nothing promotional is sent by this system yet**; the switch is stored so that it is off by default when that is built |
+
+Preferences control email and SMS only. In-app notifications are always recorded, and
+shop, account and low-stock messages are not affected by `orderUpdates` / `paymentUpdates`.
+
+### Email and SMS configuration
+
+Both are optional and independent. Until configured, only in-app notifications exist.
+
+**Email: any SMTP server.** SMTP is the standard every mail service speaks, so this works
+with your hosting provider's mail server, Gmail (with an app password), Amazon SES, Brevo,
+Mailgun and others, without tying the project to one of them. It uses the `nodemailer`
+package.
+
+```bash
+EMAIL_PROVIDER=smtp
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587                # 587 = STARTTLS, 465 = TLS
+SMTP_USER=your-smtp-username
+SMTP_PASSWORD=your-smtp-password
+EMAIL_FROM="AgroMart <no-reply@yourdomain.com>"
+```
+
+**SMS: Twilio**, called through its HTTP API with Node's built-in `fetch` (no extra
+package). Twilio is a paid service; leave `SMS_PROVIDER=none` if you do not want it.
+
+```bash
+SMS_PROVIDER=twilio
+TWILIO_ACCOUNT_SID=ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+TWILIO_AUTH_TOKEN=your-auth-token
+TWILIO_FROM_NUMBER=+15005550006
+SMS_COUNTRY_CODE=+91          # put in front of users' 10-digit numbers
+```
+
+> Sending SMS to Indian numbers commercially requires DLT registration of the sender and of
+> each message template with the telecom operators, whichever provider is used. That is an
+> account and compliance step, not something this code can do.
+
+| Variable                                                        | Needed when             |
+| --------------------------------------------------------------- | ----------------------- |
+| `EMAIL_PROVIDER` (`none` / `smtp`)                              | Always (default `none`) |
+| `SMTP_HOST`, `EMAIL_FROM`                                       | `EMAIL_PROVIDER=smtp`   |
+| `SMTP_PORT` (default 587), `SMTP_USER`, `SMTP_PASSWORD`         | As your server requires |
+| `SMS_PROVIDER` (`none` / `twilio`)                              | Always (default `none`) |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` | `SMS_PROVIDER=twilio`   |
+| `SMS_COUNTRY_CODE` (default `+91`)                              | Optional                |
+
+If a provider is chosen but a required setting is missing, the server refuses to start and
+says which one.
+
+How sending behaves:
+
+- **What is sent.** Every notification is emailed. SMS costs money per message, so only
+  these are texted: shop approved / rejected / suspended, order placed, new shop order,
+  shipped, delivered, cancelled, payment received, refund processed. A user without a
+  phone number gets no SMS.
+- **When.** About 1.5 seconds after the notification is created, and again by a sweep once
+  a minute while the server runs.
+- **Failures.** A failed send is retried on later sweeps, three attempts in total, then
+  marked `FAILED` with a short reason in `notification_deliveries.lastError`. Failures are
+  logged without the recipient or the message text. The in-app notification is unaffected.
+- **Crash while sending.** A delivery interrupted mid-send is marked `FAILED`, not retried:
+  it is impossible to know whether the provider received it, and a missing email is better
+  than a duplicate.
+- **Another provider.** Implement `EmailProvider` or `SmsProvider` (one `send` function)
+  and add a case to `getEmailProvider()` / `getSmsProvider()`.
+
+### Database changes in this step
+
+Migration `20261230220000_notifications` only adds things:
+
+- New tables `notifications`, `notification_deliveries`, `notification_preferences`.
+- New enums `NotificationType`, `NotificationReferenceType`, `NotificationChannel`,
+  `NotificationDeliveryStatus`.
+- `inventory.lowStockNotifiedAt` (nullable).
+
 ## Database architecture
 
 All modules share one PostgreSQL database. The schema lives in `prisma/schema.prisma`.
@@ -2489,28 +2788,34 @@ User ──< Shop ──< ShopDocument
  └──< Order ──< ShopOrder ──< OrderItem (points at Product and Inventory)
         │           (points at Shop)
         └──< Payment ──< Refund
+
+User ──< Notification ──< NotificationDelivery
+User ──  NotificationPreference
 ```
 
 `A ──< B` means "one A has many B". `A ── B` means one-to-one.
 
 ### Entities
 
-| Model                 | Table                    | What it stores                                                    |
-| --------------------- | ------------------------ | ----------------------------------------------------------------- |
-| `User`                | `users`                  | Everyone who can log in, with a `role`                            |
-| `Shop`                | `shops`                  | A shop, its address and its approval `status`                     |
-| `ShopDocument`        | `shop_documents`         | Licence and registration documents (metadata and file link only)  |
-| `Category`            | `categories`             | Groups of fertilizers; hidden when `isActive` is false            |
-| `Product`             | `products`               | The central fertilizer catalog, managed by the Super Admin        |
-| `Inventory`           | `inventory`              | One product on sale at one shop: that shop's price and stock      |
-| `Cart`                | `carts`                  | A farmer's cart (one per user)                                    |
-| `CartItem`            | `cart_items`             | A line in a cart, pointing at an inventory row                    |
-| `Order`               | `orders`                 | One checkout by a farmer, with delivery details and total         |
-| `ShopOrder`           | `shop_orders`            | The part of an order one shop must fulfil, with its own status    |
-| `OrderItem`           | `order_items`            | One product in a shop order, with name, brand and price snapshots |
-| `Payment`             | `payments`               | One attempt to pay for an order (an order can have several)       |
-| `Refund`              | `refunds`                | Money returned from a successful payment                          |
-| `PaymentWebhookEvent` | `payment_webhook_events` | IDs of webhook events already handled                             |
+| Model                    | Table                      | What it stores                                                    |
+| ------------------------ | -------------------------- | ----------------------------------------------------------------- |
+| `User`                   | `users`                    | Everyone who can log in, with a `role`                            |
+| `Shop`                   | `shops`                    | A shop, its address and its approval `status`                     |
+| `ShopDocument`           | `shop_documents`           | Licence and registration documents (metadata and file link only)  |
+| `Category`               | `categories`               | Groups of fertilizers; hidden when `isActive` is false            |
+| `Product`                | `products`                 | The central fertilizer catalog, managed by the Super Admin        |
+| `Inventory`              | `inventory`                | One product on sale at one shop: that shop's price and stock      |
+| `Cart`                   | `carts`                    | A farmer's cart (one per user)                                    |
+| `CartItem`               | `cart_items`               | A line in a cart, pointing at an inventory row                    |
+| `Order`                  | `orders`                   | One checkout by a farmer, with delivery details and total         |
+| `ShopOrder`              | `shop_orders`              | The part of an order one shop must fulfil, with its own status    |
+| `OrderItem`              | `order_items`              | One product in a shop order, with name, brand and price snapshots |
+| `Payment`                | `payments`                 | One attempt to pay for an order (an order can have several)       |
+| `Refund`                 | `refunds`                  | Money returned from a successful payment                          |
+| `PaymentWebhookEvent`    | `payment_webhook_events`   | IDs of webhook events already handled                             |
+| `Notification`           | `notifications`            | One in-app message for one user about one event                   |
+| `NotificationDelivery`   | `notification_deliveries`  | Email/SMS sending state of a notification                         |
+| `NotificationPreference` | `notification_preferences` | A user's email/SMS switches                                       |
 
 ### Important relationships
 

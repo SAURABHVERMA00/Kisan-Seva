@@ -2,6 +2,11 @@ import { Prisma } from '../../generated/prisma/client';
 import { ShopOrderStatus } from '../../generated/prisma/enums';
 import { AppError } from '../../utils/AppError';
 import { deductShippedStock, releaseReservedStock } from '../inventory/inventory.stock';
+import {
+  checkLowStockInTransaction,
+  notifyShopOrderCancelled,
+  type CancelledBy,
+} from '../notifications/notification.events';
 import { deriveOrderStatus } from './order.rules';
 
 /**
@@ -63,6 +68,8 @@ export async function releaseStockForItems(db: Db, items: StockItem[]): Promise<
       // Throwing inside the transaction undoes the status change as well.
       throw STOCK_MISMATCH(item.productName);
     }
+    // Stock came back: if a low-stock alert was showing, allow a new one later.
+    await checkLowStockInTransaction(db, item.inventoryId);
   }
 }
 
@@ -88,6 +95,8 @@ export async function cancelShopOrder(
   db: Db,
   shopOrder: { id: string; status: ShopOrderStatus; items: StockItem[] },
   reason: string,
+  /** Used to decide who is notified: everyone involved except whoever cancelled. */
+  cancelledBy: CancelledBy,
 ): Promise<boolean> {
   const { count } = await db.shopOrder.updateMany({
     where: { id: shopOrder.id, status: shopOrder.status },
@@ -102,6 +111,7 @@ export async function cancelShopOrder(
   }
 
   await releaseStockForItems(db, shopOrder.items);
+  await notifyShopOrderCancelled(db, shopOrder.id, cancelledBy, reason);
   return true;
 }
 

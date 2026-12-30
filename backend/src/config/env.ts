@@ -41,9 +41,52 @@ const envSchema = z.object({
   // How often the server looks for unpaid orders to expire. 0 switches the
   // built-in timer off (use `npm run payments:expire` from cron instead).
   PAYMENT_EXPIRY_SWEEP_SECONDS: z.coerce.number().int().min(0).max(3600).default(60),
+
+  // ── Notifications: email and SMS ──
+  // In-app notifications need no configuration. Email and SMS are off ("none")
+  // until a provider is chosen here and its settings are filled in.
+  EMAIL_PROVIDER: z.enum(['none', 'smtp']).default('none'),
+  SMTP_HOST: optionalSecret,
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  SMTP_USER: optionalSecret,
+  SMTP_PASSWORD: optionalSecret,
+  // The sender shown to recipients, e.g. "AgroMart <no-reply@example.com>".
+  EMAIL_FROM: optionalSecret,
+
+  SMS_PROVIDER: z.enum(['none', 'twilio']).default('none'),
+  TWILIO_ACCOUNT_SID: optionalSecret,
+  TWILIO_AUTH_TOKEN: optionalSecret,
+  // The Twilio phone number or sender ID that messages come from.
+  TWILIO_FROM_NUMBER: optionalSecret,
+  // Put in front of 10-digit phone numbers, which is how users' numbers are stored.
+  SMS_COUNTRY_CODE: z
+    .string()
+    .regex(/^\+\d{1,4}$/, 'SMS_COUNTRY_CODE must look like +91')
+    .default('+91'),
 });
 
-const parsed = envSchema.safeParse(process.env);
+/** Choosing a provider makes that provider's own settings required. */
+const envSchemaWithProviders = envSchema.superRefine((values, ctx) => {
+  const require = (keys: (keyof typeof values)[], provider: string) => {
+    for (const key of keys) {
+      if (!values[key]) {
+        ctx.addIssue({ code: 'custom', path: [key], message: `Required when ${provider}` });
+      }
+    }
+  };
+  if (values.EMAIL_PROVIDER === 'smtp') {
+    require(['SMTP_HOST', 'EMAIL_FROM'], 'EMAIL_PROVIDER=smtp');
+  }
+  if (values.SMS_PROVIDER === 'twilio') {
+    require([
+      'TWILIO_ACCOUNT_SID',
+      'TWILIO_AUTH_TOKEN',
+      'TWILIO_FROM_NUMBER',
+    ], 'SMS_PROVIDER=twilio');
+  }
+});
+
+const parsed = envSchemaWithProviders.safeParse(process.env);
 
 if (!parsed.success) {
   console.error('Invalid environment variables:');

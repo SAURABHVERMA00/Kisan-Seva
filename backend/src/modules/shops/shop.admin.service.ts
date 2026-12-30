@@ -1,8 +1,14 @@
 import { prisma } from '../../config/prisma';
 import { Prisma } from '../../generated/prisma/client';
-import { ShopStatus, UserRole, VerificationStatus } from '../../generated/prisma/enums';
+import {
+  NotificationType,
+  ShopStatus,
+  UserRole,
+  VerificationStatus,
+} from '../../generated/prisma/enums';
 import { AppError } from '../../utils/AppError';
 import { buildPagination, toSkipTake } from '../../utils/pagination';
+import { notifyShopDecision } from '../notifications/notification.events';
 import { assertEligibleToOperate, AWAITING_REVIEW } from './shop.rules';
 import { documentSelect, shopSelect } from './shop.service';
 import type { ListShopsQuery, VerifyDocumentInput } from './shop.types';
@@ -39,6 +45,11 @@ async function findShopDetails(db: Db, shopId: string) {
     throw new AppError(404, 'Shop not found');
   }
   return shop;
+}
+
+/** The three facts about a shop that a notification needs. */
+function toShopRef(shop: { id: string; shopName: string; owner: { id: string } }) {
+  return { id: shop.id, shopName: shop.shopName, ownerId: shop.owner.id };
 }
 
 /**
@@ -161,6 +172,8 @@ export async function approveShop(shopId: string, adminId: string) {
       });
     }
 
+    await notifyShopDecision(tx, toShopRef(shop), NotificationType.SHOP_APPROVED);
+
     return { shop: await findShopDetails(tx, shopId), ownerPromoted };
   });
 }
@@ -177,6 +190,7 @@ export async function rejectShop(shopId: string, adminId: string, reason: string
       approvedAt: null,
       reviewedById: adminId,
     });
+    await notifyShopDecision(tx, toShopRef(shop), NotificationType.SHOP_REJECTED, reason);
     return findShopDetails(tx, shopId);
   });
 }
@@ -192,6 +206,7 @@ export async function suspendShop(shopId: string, adminId: string, reason: strin
       suspensionReason: reason,
       reviewedById: adminId,
     });
+    await notifyShopDecision(tx, toShopRef(shop), NotificationType.SHOP_SUSPENDED, reason);
     return findShopDetails(tx, shopId);
   });
 }
@@ -208,6 +223,7 @@ export async function reactivateShop(shopId: string, adminId: string) {
       suspensionReason: null,
       reviewedById: adminId,
     });
+    await notifyShopDecision(tx, toShopRef(shop), NotificationType.SHOP_REACTIVATED);
     return findShopDetails(tx, shopId);
   });
 }

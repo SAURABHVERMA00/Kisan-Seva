@@ -3,6 +3,7 @@ import { Prisma } from '../../generated/prisma/client';
 import { PaymentStatus, RefundStatus, ShopOrderStatus } from '../../generated/prisma/enums';
 import { AppError } from '../../utils/AppError';
 import { generateReference } from '../../utils/reference';
+import { notifyRefundResult } from '../notifications/notification.events';
 import { GatewayError, getPaymentGateway, type GatewayRefund } from './payment.gateway';
 import { fromMinorUnits, isCaptured, lockPaymentRow, toMinorUnits } from './payment.rules';
 import type { CreateRefundInput } from './payment.types';
@@ -157,6 +158,7 @@ async function applyGatewayRefund(
         where: { id: paymentId },
         data: { amountRefunded: { increment: refund.amount } },
       });
+      await notifyRefundResult(tx, refundId, 'processed');
     } else if (gatewayRefund.status === 'failed') {
       await tx.refund.update({
         where: { id: refundId },
@@ -166,6 +168,7 @@ async function applyGatewayRefund(
           failureReason: 'The payment gateway could not complete this refund',
         },
       });
+      await notifyRefundResult(tx, refundId, 'failed');
     } else {
       // Accepted by the gateway but not finished: remember its ID and keep waiting.
       await tx.refund.update({
@@ -185,10 +188,13 @@ async function markRefundFailed(refundId: string, failureReason: string): Promis
       select: { paymentId: true },
     });
     await lockPaymentRow(tx, paymentId);
-    await tx.refund.updateMany({
+    const { count } = await tx.refund.updateMany({
       where: { id: refundId, status: RefundStatus.PENDING },
       data: { status: RefundStatus.FAILED, failureReason },
     });
+    if (count > 0) {
+      await notifyRefundResult(tx, refundId, 'failed');
+    }
     await refreshPaymentStatus(tx, paymentId);
   });
 }

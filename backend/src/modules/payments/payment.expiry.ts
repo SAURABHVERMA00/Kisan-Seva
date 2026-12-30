@@ -45,7 +45,7 @@ export async function expireOrderInTransaction(db: Db, orderId: string): Promise
   });
 
   for (const shopOrder of shopOrders) {
-    const cancelled = await cancelShopOrder(db, shopOrder, EXPIRED_REASON);
+    const cancelled = await cancelShopOrder(db, shopOrder, EXPIRED_REASON, 'SYSTEM');
     if (!cancelled) {
       // The shop or the farmer changed it this very moment. Roll everything back;
       // the next run will see the new situation and handle it.

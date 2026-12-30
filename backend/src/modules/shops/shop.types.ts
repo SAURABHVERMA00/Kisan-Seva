@@ -15,11 +15,3 @@ export type DocumentInput = z.infer<typeof documentSchema>;
 export type ReasonInput = z.infer<typeof reasonSchema>;
 export type VerifyDocumentInput = z.infer<typeof verifyDocumentSchema>;
 export type ListShopsQuery = z.infer<typeof listShopsQuerySchema>;
-
-/** Page information returned with every paginated list. */
-export interface Pagination {
-  page: number;
-  limit: number;
-  total: number;
-  totalPages: number;
-}

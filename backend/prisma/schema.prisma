@@ -56,10 +56,22 @@ enum VerificationStatus {
   REJECTED
 }
 
+/// Status of a whole order. It is a summary of its ShopOrders (see deriveOrderStatus).
 enum OrderStatus {
-  PENDING
+  PENDING // Placed; no shop has started yet
+  CONFIRMED // Every shop has confirmed
+  PROCESSING // Shops are at work, or are at different stages
+  SHIPPED // Everything has been shipped
+  DELIVERED // Everything has been delivered
+  CANCELLED // Every shop's part was cancelled
+}
+
+/// Fulfilment status of one shop's part of an order.
+enum ShopOrderStatus {
+  PLACED
   CONFIRMED
   PROCESSING
+  READY_FOR_DISPATCH
   SHIPPED
   DELIVERED
   CANCELLED
@@ -70,11 +82,31 @@ enum PaymentMethod {
   CASH_ON_DELIVERY
 }
 
+/// Status of ONE payment attempt (one row in `payments`).
 enum PaymentStatus {
-  PENDING
-  SUCCESS
-  FAILED
-  REFUNDED
+  CREATED // Gateway order created; the farmer has not paid yet
+  PENDING // The gateway knows about a payment, but the money is not collected yet
+  SUCCESS // Money collected ("captured")
+  FAILED // The attempt failed; the farmer may try again while the order is payable
+  EXPIRED // Never completed before the order's payment window closed
+  REFUND_PENDING // A refund has been requested and is not finished
+  PARTIALLY_REFUNDED // Part of the money has been returned
+  REFUNDED // All of the money has been returned
+}
+
+/// Whether an ORDER has been paid for. Separate from OrderStatus (fulfilment)
+/// and from PaymentStatus (one attempt): an order can have several failed
+/// attempts and still be UNPAID.
+enum OrderPaymentStatus {
+  UNPAID // Waiting for payment; stock is reserved
+  PAID // A verified payment covers the order
+  EXPIRED // Not paid in time; reserved stock was released and it can no longer be paid
+}
+
+enum RefundStatus {
+  PENDING // Requested; waiting for the gateway
+  PROCESSED // The gateway confirmed the money was returned
+  FAILED // The gateway refused or could not complete it
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -98,13 +130,15 @@ model User {
   updatedAt    DateTime @updatedAt
 
   /// Shops this user owns (SHOP_OWNER).
-  shops         Shop[]  @relation("ShopOwner")
+  shops            Shop[]   @relation("ShopOwner")
   /// Shops this user approved or rejected (SUPER_ADMIN).
-  reviewedShops Shop[]  @relation("ShopReviewer")
+  reviewedShops    Shop[]   @relation("ShopReviewer")
   /// The farmer's cart (at most one).
-  cart          Cart?
+  cart             Cart?
   /// Orders placed by this user (FARMER).
-  orders        Order[]
+  orders           Order[]
+  /// Refunds this user asked for (SUPER_ADMIN).
+  refundsRequested Refund[]
 
   @@index([role])
   @@map("users")
@@ -145,7 +179,7 @@ model Shop {
 
   documents  ShopDocument[]
   inventory  Inventory[]
-  orderItems OrderItem[]
+  shopOrders ShopOrder[]
 
   @@index([ownerId])
   @@index([status])
@@ -188,6 +222,8 @@ model Category {
   id          String   @id @default(uuid()) @db.Uuid
   name        String   @unique
   description String?
+  /// Set to false to hide a category, and every product in it, from public browsing.
+  isActive    Boolean  @default(true)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -208,6 +244,8 @@ model Product {
   composition String?
   /// The pack being sold, e.g. "50 kg bag" or "1 litre bottle".
   unit        String
+  /// Link to a product photo. The image itself is stored elsewhere.
+  imageUrl    String?
   /// Set to false to hide a product without breaking old orders.
   isActive    Boolean  @default(true)
   createdAt   DateTime @default(now())
@@ -222,6 +260,9 @@ model Product {
   /// Stops the same pack of the same fertilizer being added to the catalog twice.
   @@unique([name, brand, unit])
   @@index([categoryId])
+  /// For sorting the catalog by name or by newest first.
+  @@index([name])
+  @@index([createdAt])
   @@map("products")
 }
 
@@ -256,11 +297,16 @@ model Inventory {
   /// A product that shops are selling cannot be deleted (set isActive = false instead).
   product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
 
-  cartItems CartItem[]
+  cartItems  CartItem[]
+  orderItems OrderItem[]
 
   /// A shop can list each product only once.
   @@unique([shopId, productId])
   @@index([productId])
+  /// For the public listing page: available items, filtered or sorted by price.
+  @@index([isAvailable, price])
+  /// For showing the newest listings first.
+  @@index([createdAt])
   @@map("inventory")
 }
 
@@ -306,16 +352,26 @@ model CartItem {
 // Orders
 // ─────────────────────────────────────────────────────────────
 
-/// One checkout by a farmer. It may contain items from several shops.
-/// `status` is the overall state; each shop tracks its own part on OrderItem.status.
+/// One checkout by a farmer. It is the "parent" order: it holds the total and the
+/// delivery address, and is split into one ShopOrder per shop.
+///
+///   Order ──< ShopOrder ──< OrderItem
+///
+/// `status` is a summary worked out from the ShopOrders; it is never set by hand.
 model Order {
   id          String      @id @default(uuid()) @db.Uuid
-  /// Short human-readable reference shown to users, e.g. "AGM-20260101-0001".
+  /// Short human-readable reference shown to users, e.g. "AGM-20261230-7K3QXD".
   orderNumber String      @unique
+  /// The farmer who placed the order.
   userId      String      @db.Uuid
   status      OrderStatus @default(PENDING)
-  /// Sum of all item subtotals.
+  /// Sum of all ShopOrder subtotals.
   totalAmount Decimal     @db.Decimal(10, 2)
+
+  /// Whether the order has been paid for. Changed only by the payments module,
+  /// after the gateway has confirmed the payment.
+  paymentStatus OrderPaymentStatus @default(UNPAID)
+  paidAt        DateTime?
 
   /// Delivery details copied at checkout so later profile changes do not alter old orders.
   deliveryName    String
@@ -329,46 +385,88 @@ model Order {
   updatedAt DateTime @updatedAt
 
   /// A user who has orders cannot be deleted (deactivate them instead).
-  user    User        @relation(fields: [userId], references: [id], onDelete: Restrict)
-  items   OrderItem[]
-  payment Payment?
+  user       User        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  shopOrders ShopOrder[]
+  /// Every payment attempt for this order, including failed ones.
+  payments   Payment[]
 
   @@index([userId])
   @@index([status])
   @@index([createdAt])
+  /// For finding unpaid orders whose payment window has closed.
+  @@index([paymentStatus, createdAt])
   @@map("orders")
 }
 
-/// One product bought from one shop within an order.
-/// Name, unit and price are copied ("snapshotted") at checkout, so the order
-/// still shows what was bought even if the catalog or the price changes later.
-model OrderItem {
-  id        String @id @default(uuid()) @db.Uuid
-  orderId   String @db.Uuid
-  shopId    String @db.Uuid
-  productId String @db.Uuid
+/// The part of an Order that one shop has to fulfil ("suborder").
+/// Each shop moves its own ShopOrder through the fulfilment statuses independently.
+model ShopOrder {
+  id      String @id @default(uuid()) @db.Uuid
+  orderId String @db.Uuid
+  shopId  String @db.Uuid
 
-  /// Snapshots taken at checkout.
-  productName String
-  unit        String
-  unitPrice   Decimal @db.Decimal(10, 2)
+  /// Shop details copied at checkout, so old orders still read correctly
+  /// if the shop is renamed or moves.
+  shopName  String
+  shopCity  String
+  shopState String
 
-  quantity Int
-  /// unitPrice x quantity.
-  subtotal Decimal     @db.Decimal(10, 2)
-  /// Fulfilment state of this item, updated by the shop that sells it.
-  status   OrderStatus @default(PENDING)
+  /// Sum of this shop's item subtotals.
+  subtotal Decimal         @db.Decimal(10, 2)
+  status   ShopOrderStatus @default(PLACED)
+
+  /// Filled in when status becomes CANCELLED.
+  cancellationReason String?
+  cancelledAt        DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  /// Shops and products that appear in orders cannot be deleted.
-  shop    Shop    @relation(fields: [shopId], references: [id], onDelete: Restrict)
-  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  /// A shop that has orders cannot be deleted.
+  shop  Shop  @relation(fields: [shopId], references: [id], onDelete: Restrict)
 
-  @@index([orderId])
+  items OrderItem[]
+
+  /// One suborder per shop per order.
+  @@unique([orderId, shopId])
+  /// For a shop's order list: filtered by status, newest first.
   @@index([shopId, status])
+  @@index([shopId, createdAt])
+  @@map("shop_orders")
+}
+
+/// One product bought within a ShopOrder.
+/// Name, brand, unit and price are copied ("snapshotted") at checkout, so the order
+/// still shows what was bought even if the catalog or the price changes later.
+model OrderItem {
+  id          String  @id @default(uuid()) @db.Uuid
+  shopOrderId String  @db.Uuid
+  /// The listing the units were taken from. Used to give stock back on cancellation.
+  /// Becomes empty if the shop later deletes the listing; the order itself is unaffected.
+  inventoryId String? @db.Uuid
+  productId   String  @db.Uuid
+
+  /// Snapshots taken at checkout.
+  productName  String
+  productBrand String
+  unit         String
+  unitPrice    Decimal @db.Decimal(10, 2)
+
+  quantity Int
+  /// unitPrice x quantity.
+  subtotal Decimal @db.Decimal(10, 2)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  shopOrder ShopOrder  @relation(fields: [shopOrderId], references: [id], onDelete: Cascade)
+  inventory Inventory? @relation(fields: [inventoryId], references: [id], onDelete: SetNull)
+  /// Products that appear in orders cannot be deleted.
+  product   Product    @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([shopOrderId])
+  @@index([inventoryId])
   @@index([productId])
   @@map("order_items")
 }
@@ -377,22 +475,92 @@ model OrderItem {
 // Payments
 // ─────────────────────────────────────────────────────────────
 
-/// The payment for an order. Each order has at most one.
+/// One attempt to pay for an order through the payment gateway.
+///
+/// A payment covers the WHOLE parent Order (all its shops), because the farmer
+/// checks out once. An order can have several rows here: failed attempts are
+/// kept as history, and a retry gets a new row.
+///
+/// Only identifiers and amounts are stored. Card numbers, CVVs, UPI PINs and
+/// the like never reach this server: the farmer types them into the gateway's
+/// own checkout form.
 model Payment {
-  id            String        @id @default(uuid()) @db.Uuid
-  orderId       String        @unique @db.Uuid
-  amount        Decimal       @db.Decimal(10, 2)
-  paymentMethod PaymentMethod
-  paymentStatus PaymentStatus @default(PENDING)
-  /// Reference from the payment gateway. Empty for cash on delivery.
-  transactionId String?       @unique
-  paidAt        DateTime?
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
+  id               String        @id @default(uuid()) @db.Uuid
+  orderId          String        @db.Uuid
+  /// Our own reference shown to users, e.g. "PAY-20261230-7K3QXD9A".
+  paymentReference String        @unique
+  /// Which gateway handled it. Only "RAZORPAY" for now.
+  gateway          String        @default("RAZORPAY")
+  /// The gateway's order ID (Razorpay: "order_..."). One per row.
+  gatewayOrderId   String?       @unique
+  /// The gateway's payment ID (Razorpay: "pay_..."). Unique, so the same
+  /// gateway payment can never be recorded against two rows.
+  gatewayPaymentId String?       @unique
+  /// Copied from Order.totalAmount when the attempt starts. Never from the client.
+  amount           Decimal       @db.Decimal(10, 2)
+  currency         String        @default("INR")
+  /// Total returned to the farmer so far, across all processed refunds.
+  amountRefunded   Decimal       @default(0) @db.Decimal(10, 2)
+  paymentMethod    PaymentMethod @default(ONLINE)
+  /// How the farmer paid, as reported by the gateway: "upi", "card", "netbanking"...
+  gatewayMethod    String?
+  paymentStatus    PaymentStatus @default(CREATED)
+  /// A short explanation that is safe to show the farmer.
+  failureReason    String?
+  paidAt           DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
 
   /// An order that has a payment record cannot be deleted.
-  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  order   Order    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  refunds Refund[]
 
+  /// For an order's payment history, newest first.
+  @@index([orderId, createdAt])
   @@index([paymentStatus])
   @@map("payments")
+}
+
+/// Money returned to the farmer from one successful payment.
+/// A payment can have several partial refunds.
+model Refund {
+  id              String       @id @default(uuid()) @db.Uuid
+  paymentId       String       @db.Uuid
+  /// Our own reference, e.g. "RFD-20261230-7K3QXD9A". Also sent to the gateway,
+  /// so a refund can be matched even if the gateway's reply was lost.
+  refundReference String       @unique
+  /// Chosen by whoever asks for the refund. Asking twice with the same key
+  /// returns the first refund instead of creating a second one.
+  idempotencyKey  String
+  /// The gateway's refund ID (Razorpay: "rfnd_...").
+  gatewayRefundId String?      @unique
+  amount          Decimal      @db.Decimal(10, 2)
+  status          RefundStatus @default(PENDING)
+  reason          String
+  failureReason   String?
+  /// The Super Admin who asked for it. Empty for refunds the system starts itself.
+  requestedById   String?      @db.Uuid
+  processedAt     DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  payment     Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  requestedBy User?   @relation(fields: [requestedById], references: [id], onDelete: SetNull)
+
+  @@unique([paymentId, idempotencyKey])
+  @@index([status])
+  @@map("refunds")
+}
+
+/// A webhook event that has already been handled. The gateway may deliver the
+/// same event more than once; the unique eventId lets us recognise a repeat.
+/// Only the ID and type are kept, never the payload.
+model PaymentWebhookEvent {
+  id        String   @id @default(uuid()) @db.Uuid
+  gateway   String   @default("RAZORPAY")
+  eventId   String   @unique
+  eventType String
+  createdAt DateTime @default(now())
+
+  @@map("payment_webhook_events")
 }

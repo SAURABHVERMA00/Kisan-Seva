@@ -2,9 +2,10 @@ import { prisma } from '../../config/prisma';
 import { Prisma } from '../../generated/prisma/client';
 import { ShopStatus, UserRole, VerificationStatus } from '../../generated/prisma/enums';
 import { AppError } from '../../utils/AppError';
+import { buildPagination, toSkipTake } from '../../utils/pagination';
 import { assertEligibleToOperate, AWAITING_REVIEW } from './shop.rules';
 import { documentSelect, shopSelect } from './shop.service';
-import type { ListShopsQuery, Pagination, VerifyDocumentInput } from './shop.types';
+import type { ListShopsQuery, VerifyDocumentInput } from './shop.types';
 
 /**
  * Super Admin shop logic: listing applications and deciding on them.
@@ -103,13 +104,11 @@ export async function listShops(query: ListShopsQuery) {
         _count: { select: { documents: true } },
       },
       orderBy: { createdAt: sortOrder },
-      skip: (page - 1) * limit,
-      take: limit,
+      ...toSkipTake(page, limit),
     }),
   ]);
 
-  const pagination: Pagination = { page, limit, total, totalPages: Math.ceil(total / limit) };
-  return { shops, pagination };
+  return { shops, pagination: buildPagination(page, limit, total) };
 }
 
 /** One shop with its owner, reviewer and document metadata. */

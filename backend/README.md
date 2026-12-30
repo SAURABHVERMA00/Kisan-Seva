@@ -16,9 +16,9 @@ The backend is a **modular monolith**: one deployable application, with each bus
 in its own folder under `src/modules/`. This keeps things simple today and makes it possible
 to split a module into its own service later.
 
-> **Current status: Step 4 (shop registration and management).** Authentication, shop
-> applications, document metadata and Super Admin approval are in place. The product
-> catalog, inventory, carts and orders are not built yet.
+> **Current status: Step 9 (payments).** Authentication, shop approval, the catalog,
+> inventory, carts, multi-shop orders and Razorpay payments are in place. Notifications are
+> not built yet.
 
 ## Technology stack
 
@@ -62,12 +62,50 @@ backend/
 │   │   │   ├── shop.rules.ts             # Status rules shared by both services
 │   │   │   ├── shop.validation.ts        # Zod schemas
 │   │   │   └── shop.types.ts
-│   │   ├── users/               # (empty for now, like the folders below)
+│   │   ├── categories/
+│   │   │   ├── category.routes.ts        # Public routes (/api/categories)
+│   │   │   ├── category.admin.routes.ts  # Super Admin routes (/api/admin/categories)
+│   │   │   ├── category.controller.ts
+│   │   │   ├── category.service.ts
+│   │   │   ├── category.validation.ts
+│   │   │   └── category.types.ts
 │   │   ├── products/
+│   │   │   ├── product.routes.ts         # Public routes (/api/products)
+│   │   │   ├── product.admin.routes.ts   # Super Admin routes (/api/admin/products)
+│   │   │   ├── product.controller.ts
+│   │   │   ├── product.service.ts
+│   │   │   ├── product.validation.ts
+│   │   │   └── product.types.ts
+│   │   ├── cart/
+│   │   │   ├── cart.routes.ts            # /api/cart (farmers only)
+│   │   │   ├── cart.controller.ts
+│   │   │   ├── cart.service.ts           # Totals, stock and price re-checks
+│   │   │   ├── cart.validation.ts
+│   │   │   └── cart.types.ts
+│   │   ├── inventory/
+│   │   │   ├── inventory.routes.ts       # /api/inventory
+│   │   │   ├── inventory.availability.ts # "Can this be bought?" rule, shared with the cart
+│   │   │   ├── inventory.stock.ts        # Reserve, release and deduct stock for orders
+│   │   │   ├── inventory.controller.ts
+│   │   │   ├── inventory.service.ts      # Stock rules, ownership checks, queries
+│   │   │   ├── inventory.validation.ts
+│   │   │   └── inventory.types.ts
+│   │   ├── orders/
+│   │   │   ├── order.routes.ts           # Farmer routes (/api/orders)
+│   │   │   ├── order.controller.ts
+│   │   │   ├── order.service.ts          # Checkout, my orders, cancel
+│   │   │   ├── shop-order.routes.ts      # Shop owner routes (/api/shop-orders)
+│   │   │   ├── shop-order.controller.ts
+│   │   │   ├── shop-order.service.ts     # A shop's orders and fulfilment
+│   │   │   ├── order.shared.ts           # Used by both services
+│   │   │   ├── order.rules.ts            # Status transitions and parent status
+│   │   │   ├── order.validation.ts
+│   │   │   └── order.types.ts
+│   │   ├── users/               # (empty for now, like the folders below)
 │   │   ├── inventory/
 │   │   ├── cart/
 │   │   ├── orders/
-│   │   ├── payments/
+│   │   ├── payments/            # Razorpay payments, webhook, expiry, refunds
 │   │   └── notifications/
 │   ├── middleware/
 │   │   ├── authenticate.ts      # Checks the JWT, sets req.user
@@ -78,7 +116,8 @@ backend/
 │   │   └── errorHandler.ts      # Turns errors into JSON responses
 │   ├── utils/
 │   │   ├── AppError.ts          # Error class carrying an HTTP status code
-│   │   ├── commonSchemas.ts     # Shared Zod schemas (email, phone, PIN code, ID)
+│   │   ├── commonSchemas.ts     # Shared Zod schemas (email, phone, PIN code, ID, URL)
+│   │   ├── pagination.ts        # Shared page/limit handling for list endpoints
 │   │   ├── getAuthUser.ts       # Reads req.user safely in controllers
 │   │   ├── jwt.ts               # Sign and verify access tokens
 │   │   └── password.ts          # Hash and verify passwords
@@ -125,13 +164,18 @@ To create the database itself, see [Database setup](#database-setup).
 Configuration lives in a `.env` file, which is git-ignored and must never be committed.
 `.env.example` lists every variable with a safe placeholder value.
 
-| Variable         | Required | Default       | Description                                                 |
-| ---------------- | -------- | ------------- | ----------------------------------------------------------- |
-| `PORT`           | No       | `5000`        | Port the server listens on                                  |
-| `NODE_ENV`       | No       | `development` | `development` or `production`                               |
-| `DATABASE_URL`   | Yes      | none          | PostgreSQL connection string                                |
-| `JWT_SECRET`     | Yes      | none          | Secret key for signing login tokens, at least 32 characters |
-| `JWT_EXPIRES_IN` | No       | `1d`          | Token lifetime: a number plus `s`, `m`, `h` or `d`          |
+| Variable                       | Required     | Default       | Description                                                   |
+| ------------------------------ | ------------ | ------------- | ------------------------------------------------------------- |
+| `PORT`                         | No           | `5000`        | Port the server listens on                                    |
+| `NODE_ENV`                     | No           | `development` | `development` or `production`                                 |
+| `DATABASE_URL`                 | Yes          | none          | PostgreSQL connection string                                  |
+| `JWT_SECRET`                   | Yes          | none          | Secret key for signing login tokens, at least 32 characters   |
+| `JWT_EXPIRES_IN`               | No           | `1d`          | Token lifetime: a number plus `s`, `m`, `h` or `d`            |
+| `RAZORPAY_KEY_ID`              | For payments | none          | Razorpay API key ID (public)                                  |
+| `RAZORPAY_KEY_SECRET`          | For payments | none          | Razorpay API key secret. Server only                          |
+| `RAZORPAY_WEBHOOK_SECRET`      | For webhooks | none          | The secret you set for the webhook in the Razorpay dashboard  |
+| `PAYMENT_WINDOW_MINUTES`       | No           | `30`          | Minutes an order may stay unpaid before it expires            |
+| `PAYMENT_EXPIRY_SWEEP_SECONDS` | No           | `60`          | How often overdue orders are expired; `0` turns the timer off |
 
 The variables are validated with Zod in `src/config/env.ts` when the app starts. If one is
 missing or invalid, the app prints what is wrong and exits. In application code, always
@@ -145,6 +189,9 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 
 Anyone who knows this secret can create valid tokens for any user, so keep it out of Git and
 use a different one in production. Changing it logs everyone out.
+
+The Razorpay variables are explained under [Payments](#payments). Without them the API
+runs normally and only the payment endpoints answer `503`.
 
 `DATABASE_URL` must be set. The app does not open a database connection until the first
 query runs, so the server still starts with the placeholder from `.env.example`.
@@ -165,20 +212,21 @@ curl http://localhost:5000/api/health
 
 ## npm scripts
 
-| Script                    | What it does                                                                          |
-| ------------------------- | ------------------------------------------------------------------------------------- |
-| `npm run dev`             | Runs the server from TypeScript with automatic restarts                               |
-| `npm run build`           | Generates the Prisma Client, type-checks and compiles to `dist/`                      |
-| `npm start`               | Runs the compiled server from `dist/` (run `build` first)                             |
-| `npm run lint`            | Checks the code with ESLint                                                           |
-| `npm run format`          | Formats all files with Prettier                                                       |
-| `npm run db:generate`     | Generates the Prisma Client from `schema.prisma`                                      |
-| `npm run db:validate`     | Checks `schema.prisma` for errors                                                     |
-| `npm run db:migrate`      | Development: applies pending migrations and creates new ones                          |
-| `npm run db:deploy`       | Production: applies pending migrations only                                           |
-| `npm run db:status`       | Shows which migrations have been applied                                              |
-| `npm run db:studio`       | Opens Prisma Studio, a browser UI for the data                                        |
-| `npm run db:create-admin` | Creates a Super Admin account (see [Creating a Super Admin](#creating-a-super-admin)) |
+| Script                    | What it does                                                                               |
+| ------------------------- | ------------------------------------------------------------------------------------------ |
+| `npm run dev`             | Runs the server from TypeScript with automatic restarts                                    |
+| `npm run build`           | Generates the Prisma Client, type-checks and compiles to `dist/`                           |
+| `npm start`               | Runs the compiled server from `dist/` (run `build` first)                                  |
+| `npm run lint`            | Checks the code with ESLint                                                                |
+| `npm run format`          | Formats all files with Prettier                                                            |
+| `npm run db:generate`     | Generates the Prisma Client from `schema.prisma`                                           |
+| `npm run db:validate`     | Checks `schema.prisma` for errors                                                          |
+| `npm run db:migrate`      | Development: applies pending migrations and creates new ones                               |
+| `npm run db:deploy`       | Production: applies pending migrations only                                                |
+| `npm run db:status`       | Shows which migrations have been applied                                                   |
+| `npm run db:studio`       | Opens Prisma Studio, a browser UI for the data                                             |
+| `npm run db:create-admin` | Creates a Super Admin account (see [Creating a Super Admin](#creating-a-super-admin))      |
+| `npm run payments:expire` | Expires overdue unpaid orders once (see [Failure and expiration](#failure-and-expiration)) |
 
 ## API
 
@@ -208,37 +256,79 @@ Validation errors (400) also list the problem with each field:
 
 ### Endpoints
 
-| Method | Path                                             | Access                         | Description                     |
-| ------ | ------------------------------------------------ | ------------------------------ | ------------------------------- |
-| GET    | `/api/health`                                    | Public                         | Health check                    |
-| POST   | `/api/auth/register`                             | Public                         | Create a farmer account         |
-| POST   | `/api/auth/login`                                | Public                         | Log in and get an access token  |
-| GET    | `/api/auth/me`                                   | Logged in                      | The current user's profile      |
-| POST   | `/api/auth/logout`                               | Logged in                      | Log out (see limitation below)  |
-| POST   | `/api/shops/register`                            | FARMER, SHOP_OWNER             | Apply to open a shop            |
-| GET    | `/api/shops/my-shops`                            | FARMER, SHOP_OWNER             | Your shops and applications     |
-| GET    | `/api/shops/:shopId`                             | Owner of the shop, SUPER_ADMIN | Shop details with documents     |
-| PATCH  | `/api/shops/:shopId`                             | Owner of the shop              | Update shop details             |
-| POST   | `/api/shops/:shopId/resubmit`                    | Owner of the shop              | Resubmit a rejected application |
-| GET    | `/api/shops/:shopId/documents`                   | Owner of the shop, SUPER_ADMIN | List document metadata          |
-| POST   | `/api/shops/:shopId/documents`                   | Owner of the shop              | Add a document                  |
-| DELETE | `/api/shops/:shopId/documents/:documentId`       | Owner of the shop              | Remove a document               |
-| GET    | `/api/admin/shops`                               | SUPER_ADMIN                    | List and search shops           |
-| GET    | `/api/admin/shops/:shopId`                       | SUPER_ADMIN                    | Shop, owner and documents       |
-| PATCH  | `/api/admin/shops/:shopId/review`                | SUPER_ADMIN                    | Mark as under review            |
-| PATCH  | `/api/admin/shops/:shopId/approve`               | SUPER_ADMIN                    | Approve                         |
-| PATCH  | `/api/admin/shops/:shopId/reject`                | SUPER_ADMIN                    | Reject with a reason            |
-| PATCH  | `/api/admin/shops/:shopId/suspend`               | SUPER_ADMIN                    | Suspend with a reason           |
-| PATCH  | `/api/admin/shops/:shopId/reactivate`            | SUPER_ADMIN                    | Reactivate a suspended shop     |
-| PATCH  | `/api/admin/shops/:shopId/documents/:documentId` | SUPER_ADMIN                    | Verify or reject a document     |
-| GET    | `/api/demo/admin`                                | SUPER_ADMIN                    | Temporary role example          |
-| GET    | `/api/demo/shop-owner`                           | SHOP_OWNER                     | Temporary role example          |
-| GET    | `/api/demo/farmer`                               | FARMER                         | Temporary role example          |
-| GET    | `/api/demo/admin-or-shop-owner`                  | SUPER_ADMIN or SHOP_OWNER      | Temporary role example          |
+| Method | Path                                             | Access                          | Description                                    |
+| ------ | ------------------------------------------------ | ------------------------------- | ---------------------------------------------- |
+| GET    | `/api/health`                                    | Public                          | Health check                                   |
+| POST   | `/api/auth/register`                             | Public                          | Create a farmer account                        |
+| POST   | `/api/auth/login`                                | Public                          | Log in and get an access token                 |
+| GET    | `/api/auth/me`                                   | Logged in                       | The current user's profile                     |
+| POST   | `/api/auth/logout`                               | Logged in                       | Log out (see limitation below)                 |
+| POST   | `/api/shops/register`                            | FARMER, SHOP_OWNER              | Apply to open a shop                           |
+| GET    | `/api/shops/my-shops`                            | FARMER, SHOP_OWNER              | Your shops and applications                    |
+| GET    | `/api/shops/:shopId`                             | Owner of the shop, SUPER_ADMIN  | Shop details with documents                    |
+| PATCH  | `/api/shops/:shopId`                             | Owner of the shop               | Update shop details                            |
+| POST   | `/api/shops/:shopId/resubmit`                    | Owner of the shop               | Resubmit a rejected application                |
+| GET    | `/api/shops/:shopId/documents`                   | Owner of the shop, SUPER_ADMIN  | List document metadata                         |
+| POST   | `/api/shops/:shopId/documents`                   | Owner of the shop               | Add a document                                 |
+| DELETE | `/api/shops/:shopId/documents/:documentId`       | Owner of the shop               | Remove a document                              |
+| GET    | `/api/admin/shops`                               | SUPER_ADMIN                     | List and search shops                          |
+| GET    | `/api/admin/shops/:shopId`                       | SUPER_ADMIN                     | Shop, owner and documents                      |
+| PATCH  | `/api/admin/shops/:shopId/review`                | SUPER_ADMIN                     | Mark as under review                           |
+| PATCH  | `/api/admin/shops/:shopId/approve`               | SUPER_ADMIN                     | Approve                                        |
+| PATCH  | `/api/admin/shops/:shopId/reject`                | SUPER_ADMIN                     | Reject with a reason                           |
+| PATCH  | `/api/admin/shops/:shopId/suspend`               | SUPER_ADMIN                     | Suspend with a reason                          |
+| PATCH  | `/api/admin/shops/:shopId/reactivate`            | SUPER_ADMIN                     | Reactivate a suspended shop                    |
+| PATCH  | `/api/admin/shops/:shopId/documents/:documentId` | SUPER_ADMIN                     | Verify or reject a document                    |
+| GET    | `/api/categories`                                | Public                          | Browse active categories                       |
+| GET    | `/api/categories/:categoryId`                    | Public                          | A category and its active products             |
+| GET    | `/api/products`                                  | Public                          | Browse, search and filter active products      |
+| GET    | `/api/products/:productId`                       | Public                          | Product details                                |
+| GET    | `/api/admin/categories`                          | SUPER_ADMIN                     | All categories, including inactive             |
+| POST   | `/api/admin/categories`                          | SUPER_ADMIN                     | Create a category                              |
+| GET    | `/api/admin/categories/:categoryId`              | SUPER_ADMIN                     | Any category with its products                 |
+| PATCH  | `/api/admin/categories/:categoryId`              | SUPER_ADMIN                     | Update, activate or deactivate a category      |
+| DELETE | `/api/admin/categories/:categoryId`              | SUPER_ADMIN                     | Delete an unused category                      |
+| GET    | `/api/admin/products`                            | SUPER_ADMIN                     | All products, including inactive               |
+| POST   | `/api/admin/products`                            | SUPER_ADMIN                     | Create a product                               |
+| GET    | `/api/admin/products/:productId`                 | SUPER_ADMIN                     | Any product                                    |
+| PATCH  | `/api/admin/products/:productId`                 | SUPER_ADMIN                     | Update a product                               |
+| PATCH  | `/api/admin/products/:productId/deactivate`      | SUPER_ADMIN                     | Hide a product                                 |
+| PATCH  | `/api/admin/products/:productId/activate`        | SUPER_ADMIN                     | Show a product again                           |
+| GET    | `/api/inventory`                                 | Public                          | Browse what is on sale across all shops        |
+| POST   | `/api/inventory`                                 | SHOP_OWNER (own approved shop)  | Add a catalog product to a shop                |
+| GET    | `/api/inventory/shop/:shopId`                    | Owner of the shop, SUPER_ADMIN  | A shop's full inventory                        |
+| GET    | `/api/inventory/shop/:shopId/low-stock`          | Owner of the shop, SUPER_ADMIN  | Items running low                              |
+| GET    | `/api/inventory/:inventoryId`                    | Owner of the shop, SUPER_ADMIN  | One inventory item                             |
+| PATCH  | `/api/inventory/:inventoryId`                    | Owner of the shop, SUPER_ADMIN  | Change price, stock, threshold or availability |
+| DELETE | `/api/inventory/:inventoryId`                    | Owner of the shop, SUPER_ADMIN  | Remove a listing                               |
+| GET    | `/api/cart`                                      | FARMER                          | Your cart with current prices and stock        |
+| POST   | `/api/cart/items`                                | FARMER                          | Add a listing to your cart                     |
+| PATCH  | `/api/cart/items/:itemId`                        | FARMER                          | Change a line's quantity                       |
+| DELETE | `/api/cart/items/:itemId`                        | FARMER                          | Remove a line                                  |
+| DELETE | `/api/cart`                                      | FARMER                          | Empty your cart                                |
+| POST   | `/api/orders/checkout`                           | FARMER                          | Turn the cart into an order                    |
+| GET    | `/api/orders`                                    | FARMER, SHOP_OWNER (own orders) | Orders you placed                              |
+| GET    | `/api/orders/:orderId`                           | FARMER, SHOP_OWNER (own orders) | One order with its shop orders and items       |
+| PATCH  | `/api/orders/:orderId/cancel`                    | FARMER, SHOP_OWNER (own orders) | Cancel what has not shipped                    |
+| GET    | `/api/shop-orders`                               | SHOP_OWNER (own shops)          | Orders your shops must fulfil                  |
+| GET    | `/api/shop-orders/:shopOrderId`                  | SHOP_OWNER (own shops)          | One shop order                                 |
+| PATCH  | `/api/shop-orders/:shopOrderId/status`           | SHOP_OWNER (own shops)          | Move a shop order to its next status           |
+| POST   | `/api/payments/initiate`                         | FARMER (own orders)             | Start paying for an order                      |
+| POST   | `/api/payments/verify`                           | FARMER (own orders)             | Confirm a payment made in Razorpay's form      |
+| GET    | `/api/payments/order/:orderId`                   | FARMER, SHOP_OWNER (own orders) | Payment history of an order                    |
+| POST   | `/api/payments/webhook`                          | Razorpay (signature, no login)  | Payment and refund events from Razorpay        |
+| GET    | `/api/admin/payments`                            | SUPER_ADMIN                     | All payments, optionally by status             |
+| POST   | `/api/admin/payments/:paymentId/refunds`         | SUPER_ADMIN                     | Refund part or all of a payment                |
+| GET    | `/api/demo/admin`                                | SUPER_ADMIN                     | Temporary role example                         |
+| GET    | `/api/demo/shop-owner`                           | SHOP_OWNER                      | Temporary role example                         |
+| GET    | `/api/demo/farmer`                               | FARMER                          | Temporary role example                         |
+| GET    | `/api/demo/admin-or-shop-owner`                  | SUPER_ADMIN or SHOP_OWNER       | Temporary role example                         |
 
 Status codes used: `200` OK, `201` created, `400` invalid input, `401` not logged in or bad
 token, `403` logged in but not allowed, `404` not found, `409` already exists or not possible in the
-current state, `500` server error.
+current state, `500` server error. Payments also use `202` (still processing), `402` (the
+payment failed), `502` (Razorpay could not be reached or refused) and `503` (payments not
+configured).
 
 ### Register
 
@@ -452,7 +542,7 @@ PENDING ──► UNDER_REVIEW ──► APPROVED ◄──► SUSPENDED
 | `INACTIVE`     | Reserved for owner-closed shops; not used yet | No        | No                                 |
 
 Only `APPROVED` shops can sell. That rule lives in one function, `canShopSell()` in
-`src/modules/shops/shop.rules.ts`, which the inventory and order modules must use.
+`src/modules/shops/shop.rules.ts`, which the inventory module uses and the order module must use.
 
 ### Business rules
 
@@ -731,6 +821,1660 @@ apart from the reason for a rejection. It comes with its own migration,
 `20261230120000_add_shop_suspension_reason`. Apply it with `npm run db:migrate`
 (development) or `npm run db:deploy` (production).
 
+## Product catalog
+
+### Overview
+
+AgroMart has one central catalog of fertilizers, managed by Super Admins. Shops do not
+create products. In the next step, an approved shop will pick a product from this catalog
+and add it to its inventory with its own price and stock.
+
+- A **category** groups products, for example "Nitrogen" or "Organic".
+- A **product** belongs to exactly one category; a category can hold many products.
+- A product is identified by **name + brand + unit**. The unit describes the pack, such as
+  `45 kg bag` or `1 litre bottle`, so the same fertilizer in two pack sizes is two products.
+
+### Authorization rules
+
+- **Browsing is public.** The `GET /api/categories` and `GET /api/products` routes need no
+  token, so farmers, shop owners and visitors can all look at the catalog.
+- **Managing is Super Admin only.** Everything under `/api/admin/categories` and
+  `/api/admin/products` is protected by `authenticate` and `authorize(SUPER_ADMIN)`.
+  Shop owners and farmers get `403`.
+- **Hidden means hidden.** Public routes return a product only if it is active **and** its
+  category is active. Anything else gets `404`, the same as if it did not exist. Public
+  routes ignore an `isActive` query parameter.
+- `id`, `isActive`, `createdAt` and `updatedAt` are never accepted when creating a product.
+
+### Category management
+
+| Field         | Rules                                                                        |
+| ------------- | ---------------------------------------------------------------------------- |
+| `name`        | 2 to 80 characters; unique, ignoring upper/lower case                        |
+| `description` | Optional, up to 500 characters                                               |
+| `isActive`    | Update only. `false` hides the category and all its products from the public |
+
+```bash
+# Create
+curl -X POST http://localhost:5000/api/admin/categories \
+  -H "Authorization: Bearer ADMIN_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Nitrogen","description":"Nitrogen fertilizers"}'
+```
+
+Response `201`:
+
+```json
+{
+  "success": true,
+  "message": "Category created successfully",
+  "data": {
+    "category": {
+      "id": "71b04e15-46b7-447c-96b8-d99020e6b8d9",
+      "name": "Nitrogen",
+      "description": "Nitrogen fertilizers",
+      "isActive": true,
+      "createdAt": "2026-12-30T11:24:46.814Z",
+      "updatedAt": "2026-12-30T11:24:46.814Z"
+    }
+  }
+}
+```
+
+```bash
+# Update (send only what changes), or deactivate
+curl -X PATCH http://localhost:5000/api/admin/categories/CATEGORY_ID \
+  -H "Authorization: Bearer ADMIN_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"description":"Urea and other nitrogen fertilizers"}'
+
+curl -X PATCH http://localhost:5000/api/admin/categories/CATEGORY_ID \
+  -H "Authorization: Bearer ADMIN_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"isActive":false}'
+
+# Delete
+curl -X DELETE http://localhost:5000/api/admin/categories/CATEGORY_ID \
+  -H "Authorization: Bearer ADMIN_ACCESS_TOKEN"
+```
+
+A category that still has products, active or not, cannot be deleted. Products are never
+deleted along with a category:
+
+```json
+{
+  "success": false,
+  "message": "This category cannot be deleted because 4 products use it. Move the products to another category, or set the category to inactive instead."
+}
+```
+
+Browsing categories (public). `page`, `limit` and `search` are optional:
+
+```bash
+curl "http://localhost:5000/api/categories?search=nitro"
+
+curl http://localhost:5000/api/categories/CATEGORY_ID
+```
+
+The list gives each category a `productCount`. The details response adds a `products`
+array with up to 50 of the category's active products; use
+`GET /api/products?categoryId=...` to page through all of them.
+
+### Product management
+
+| Field         | Rules                                                            |
+| ------------- | ---------------------------------------------------------------- |
+| `name`        | 2 to 150 characters                                              |
+| `brand`       | 2 to 100 characters                                              |
+| `unit`        | The pack, 1 to 30 characters, e.g. `45 kg bag`                   |
+| `categoryId`  | Must be an existing, active category                             |
+| `description` | Optional, up to 2000 characters                                  |
+| `composition` | Optional, up to 200 characters, e.g. `46% N` or `NPK 10:26:26`   |
+| `imageUrl`    | Optional `http(s)` link to a photo. Images are not uploaded here |
+
+```bash
+# Create
+curl -X POST http://localhost:5000/api/admin/products \
+  -H "Authorization: Bearer ADMIN_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Urea",
+    "brand": "IFFCO",
+    "composition": "46% N",
+    "unit": "45 kg bag",
+    "categoryId": "CATEGORY_ID",
+    "imageUrl": "https://img.example.com/urea.jpg"
+  }'
+```
+
+Response `201`:
+
+```json
+{
+  "success": true,
+  "message": "Product created successfully",
+  "data": {
+    "product": {
+      "id": "9600cfff-a40d-456c-b1e5-b105aeae29ee",
+      "name": "Urea",
+      "brand": "IFFCO",
+      "description": null,
+      "composition": "46% N",
+      "unit": "45 kg bag",
+      "imageUrl": "https://img.example.com/urea.jpg",
+      "isActive": true,
+      "createdAt": "2026-12-30T11:24:46.999Z",
+      "updatedAt": "2026-12-30T11:24:46.999Z",
+      "category": {
+        "id": "71b04e15-46b7-447c-96b8-d99020e6b8d9",
+        "name": "Nitrogen",
+        "isActive": true
+      }
+    }
+  }
+}
+```
+
+A second product with the same name, brand and unit (ignoring upper/lower case) is refused
+with `409`.
+
+```bash
+# Update: send only what changes. null clears description, composition or imageUrl.
+curl -X PATCH http://localhost:5000/api/admin/products/PRODUCT_ID \
+  -H "Authorization: Bearer ADMIN_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"description":"Neem coated urea","imageUrl":null}'
+
+# Deactivate and reactivate
+curl -X PATCH http://localhost:5000/api/admin/products/PRODUCT_ID/deactivate \
+  -H "Authorization: Bearer ADMIN_ACCESS_TOKEN"
+
+curl -X PATCH http://localhost:5000/api/admin/products/PRODUCT_ID/activate \
+  -H "Authorization: Bearer ADMIN_ACCESS_TOKEN"
+```
+
+**Products are never deleted.** There is no delete endpoint, because shop inventory and
+past orders point at products. Deactivating hides a product from the catalog and keeps all
+history. A product can be reactivated only while its category is active.
+
+Super Admins see everything, including inactive items, through the admin list routes:
+
+```bash
+curl "http://localhost:5000/api/admin/products?isActive=false" \
+  -H "Authorization: Bearer ADMIN_ACCESS_TOKEN"
+```
+
+### Search, filtering and pagination
+
+`GET /api/products` (and `GET /api/admin/products`) accept these optional query parameters:
+
+| Parameter    | Default | Description                                              |
+| ------------ | ------- | -------------------------------------------------------- |
+| `search`     | none    | Matches product name or brand, ignoring upper/lower case |
+| `categoryId` | all     | Only products in this category                           |
+| `page`       | `1`     | Page number                                              |
+| `limit`      | `20`    | Products per page, at most 100                           |
+| `sortBy`     | `name`  | `name` or `createdAt`                                    |
+| `sortOrder`  | `asc`   | `asc` or `desc`                                          |
+| `isActive`   | all     | Admin route only: `true` or `false`                      |
+
+```bash
+# Everything, first page
+curl http://localhost:5000/api/products
+
+# Search by name or brand
+curl "http://localhost:5000/api/products?search=urea"
+
+# One category, 10 per page, second page
+curl "http://localhost:5000/api/products?categoryId=CATEGORY_ID&page=2&limit=10"
+
+# Newest first
+curl "http://localhost:5000/api/products?sortBy=createdAt&sortOrder=desc"
+
+# Combined
+curl "http://localhost:5000/api/products?search=iffco&categoryId=CATEGORY_ID&sortBy=name&sortOrder=asc&page=1&limit=10"
+```
+
+Response:
+
+```json
+{
+  "success": true,
+  "message": "Products fetched successfully",
+  "data": {
+    "products": [{ "id": "...", "name": "Urea", "brand": "IFFCO", "...": "..." }],
+    "pagination": { "page": 1, "limit": 10, "total": 3, "totalPages": 1 }
+  }
+}
+```
+
+`total` is the number of products matching the filters, across all pages. Invalid query
+values (for example `limit=0` or `sortBy=price`) return `400` with the list of problems.
+
+How it works: one request runs two queries together, a `COUNT` for the total and one page
+of rows (`LIMIT`/`OFFSET`). Results are sorted by the chosen field and then by `id`, so
+products with the same name keep a stable order between pages. The category filter and both
+sort fields are indexed.
+
+### Database changes in this step
+
+Migration `20261230140000_catalog_image_and_category_status` adds:
+
+- `products.imageUrl`: the optional photo link.
+- `categories.isActive`: needed to tell active categories from hidden ones.
+- Indexes on `products.name` and `products.createdAt` for sorting.
+
+No models or relationships were replaced. Apply it with `npm run db:migrate` (development)
+or `npm run db:deploy` (production).
+
+## Inventory
+
+### Overview
+
+The catalog says which fertilizers exist. Inventory says **which shop sells which of them,
+at what price, and how many it has**. One inventory item links one shop to one catalog
+product:
+
+```text
+Shop "Ravi Agro"        ──┐
+                          ├── Inventory: price 270.50, stock 100 ──► Product "Urea, IFFCO, 45 kg bag"
+Shop "Sita Farm Store"  ──┤
+                          └── Inventory: price 255.00, stock 40  ──► the same Product
+```
+
+- Each shop sets its own price, stock and low-stock threshold for a product.
+- A shop can list each product only once (`shopId` + `productId` is unique in the database).
+- Shop owners cannot change the product itself (name, brand, unit and so on). That belongs
+  to the central catalog.
+
+### Available stock
+
+Three numbers describe an item's stock:
+
+| Field               | Meaning                                    | Who sets it     |
+| ------------------- | ------------------------------------------ | --------------- |
+| `stockQuantity`     | Units physically in the shop               | The shop owner  |
+| `reservedQuantity`  | Units promised to orders still in progress | Only the server |
+| `availableQuantity` | What a farmer can still buy                | Calculated      |
+
+```text
+availableQuantity = stockQuantity - reservedQuantity
+```
+
+- `availableQuantity` is never stored and never accepted from a client. It is calculated
+  every time.
+- It can never be negative: stock cannot be set below the reserved quantity (`409`), and
+  the database has `CHECK` constraints that refuse negative stock and
+  `reservedQuantity > stockQuantity` no matter what the code does.
+- `reservedQuantity` starts at 0 and cannot be set through the API. Only orders change it:
+  see [Inventory stock handling](#inventory-stock-handling).
+
+### When is a listing on sale?
+
+A farmer can buy a listing only when **all four** of these are true:
+
+1. `isAvailable` is `true` (the owner's on/off switch).
+2. `availableQuantity` is greater than 0.
+3. The shop is `APPROVED` and its owner's account is active.
+4. The product and its category are active in the catalog.
+
+The `isAvailable` flag alone is never enough. Manager responses include `isPurchasable`,
+which is the result of this whole rule, so an owner can see at a glance whether farmers can
+buy the item. Suspending a shop or deactivating a product hides the affected listings
+immediately, without touching any inventory rows.
+
+### Low-stock management
+
+Each item has a `lowStockThreshold` (default 10). An item is low on stock when:
+
+```text
+availableQuantity <= lowStockThreshold
+```
+
+Manager responses include `isLowStock`, and `GET /api/inventory/shop/:shopId/low-stock`
+returns just those items, emptiest first.
+
+### Authorization rules
+
+- **Browsing is public**: `GET /api/inventory` needs no token and returns only listings
+  that are on sale.
+- **Adding** is for `SHOP_OWNER`s, to shops they own, and only while the shop is `APPROVED`.
+- **Viewing, updating and removing** are for the shop's owner and for Super Admins. An owner
+  can update only while the shop is `APPROVED`; a Super Admin can correct inventory in any
+  status.
+- **Ownership is checked on the server for every request.** The `shopId` in a request is
+  never trusted: the service looks the shop up and compares its owner with the logged-in
+  user. Someone else's shop or item returns `404`, the same as one that does not exist.
+- **The public never sees** `stockQuantity`, `reservedQuantity`, `lowStockThreshold` or any
+  owner details. Only `availableQuantity` and the shop's name and location are shown.
+
+### Add a product to a shop
+
+`POST /api/inventory`
+
+| Field               | Rules                                                                |
+| ------------------- | -------------------------------------------------------------------- |
+| `shopId`            | One of your shops; it must be `APPROVED`                             |
+| `productId`         | An active catalog product                                            |
+| `price`             | Greater than 0, at most 2 decimal places, e.g. `270.5` or `"270.50"` |
+| `stockQuantity`     | Whole number, 0 or more                                              |
+| `lowStockThreshold` | Optional whole number, 0 or more (default 10)                        |
+
+`reservedQuantity`, `isAvailable` and `availableQuantity` are ignored if sent.
+
+```bash
+curl -X POST http://localhost:5000/api/inventory \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"shopId":"SHOP_ID","productId":"PRODUCT_ID","price":270.5,"stockQuantity":100,"lowStockThreshold":10}'
+```
+
+Response `201`:
+
+```json
+{
+  "success": true,
+  "message": "Inventory created successfully",
+  "data": {
+    "inventory": {
+      "id": "8324c15e-81f1-4961-90c8-affe1f476fef",
+      "shopId": "425dd178-e3aa-4f11-a60f-cd8b60f42236",
+      "productId": "da3980c1-d000-4c23-a98a-5f752d32e84d",
+      "price": "270.50",
+      "stockQuantity": 100,
+      "reservedQuantity": 0,
+      "availableQuantity": 100,
+      "lowStockThreshold": 10,
+      "isLowStock": false,
+      "isAvailable": true,
+      "isPurchasable": true,
+      "createdAt": "2026-12-30T11:40:00.000Z",
+      "updatedAt": "2026-12-30T11:40:00.000Z",
+      "product": {
+        "id": "da3980c1-d000-4c23-a98a-5f752d32e84d",
+        "name": "Urea",
+        "brand": "IFFCO",
+        "description": null,
+        "composition": "46% N",
+        "unit": "45 kg bag",
+        "imageUrl": null,
+        "isActive": true,
+        "category": { "id": "43dc7d69-...", "name": "Nitrogen", "isActive": true }
+      },
+      "shop": {
+        "id": "425dd178-e3aa-4f11-a60f-cd8b60f42236",
+        "shopName": "Ravi Agro",
+        "status": "APPROVED",
+        "city": "Hyderabad",
+        "state": "Telangana"
+      }
+    }
+  }
+}
+```
+
+Prices are returned as text with two decimals (`"270.50"`), which avoids floating-point
+rounding.
+
+Errors: `404` the shop is not yours, `409` the shop is not `APPROVED`, `400` the product
+does not exist or is inactive, `409` the shop already lists this product.
+
+### Manage a shop's inventory
+
+List a shop's inventory. Every query parameter is optional:
+
+| Parameter       | Description                                                         |
+| --------------- | ------------------------------------------------------------------- |
+| `page`, `limit` | Pagination (defaults 1 and 20, limit at most 100)                   |
+| `search`        | Matches product name or brand                                       |
+| `categoryId`    | Only products in this category                                      |
+| `available`     | `true` for items farmers can buy now, `false` for items they cannot |
+
+```bash
+curl "http://localhost:5000/api/inventory/shop/SHOP_ID?search=urea&available=true" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+
+# Items running low
+curl http://localhost:5000/api/inventory/shop/SHOP_ID/low-stock \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+
+# One item
+curl http://localhost:5000/api/inventory/INVENTORY_ID \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+```
+
+Lists return `{ "inventory": [...], "pagination": {...} }`, with each item in the shape
+shown above.
+
+Update an item. Send only what changes; `price`, `stockQuantity`, `lowStockThreshold` and
+`isAvailable` are accepted:
+
+```bash
+curl -X PATCH http://localhost:5000/api/inventory/INVENTORY_ID \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"stockQuantity":150,"price":"275.00"}'
+
+# Take a listing off sale without removing it
+curl -X PATCH http://localhost:5000/api/inventory/INVENTORY_ID \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"isAvailable":false}'
+```
+
+Setting stock below what is reserved is refused:
+
+```json
+{
+  "success": false,
+  "message": "Stock cannot be set below 30, because 30 unit(s) are reserved for orders in progress"
+}
+```
+
+Remove a listing:
+
+```bash
+curl -X DELETE http://localhost:5000/api/inventory/INVENTORY_ID \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+```
+
+What happens depends on the item's history:
+
+| Situation                                 | Result                                                           |
+| ----------------------------------------- | ---------------------------------------------------------------- |
+| Units are reserved for orders in progress | `409`, nothing changes                                           |
+| The shop has sold this product before     | Kept and switched off (`isAvailable: false`), `"deleted": false` |
+| Neither                                   | Deleted, `"deleted": true`                                       |
+
+Past orders are never affected: each order item keeps its own copy of the product name,
+unit and price.
+
+### Browse what is on sale (public)
+
+`GET /api/inventory` needs no token. Every query parameter is optional:
+
+| Parameter    | Default     | Description                                  |
+| ------------ | ----------- | -------------------------------------------- |
+| `search`     | none        | Matches product name or brand, ignoring case |
+| `categoryId` | all         | Only products in this category               |
+| `city`       | all         | Shops in this city, ignoring case            |
+| `shopId`     | all         | Only this shop's listings                    |
+| `minPrice`   | none        | Lowest price                                 |
+| `maxPrice`   | none        | Highest price                                |
+| `page`       | `1`         | Page number                                  |
+| `limit`      | `20`        | Listings per page, at most 100               |
+| `sortBy`     | `createdAt` | `price` or `createdAt`                       |
+| `sortOrder`  | `desc`      | `asc` or `desc`                              |
+
+```bash
+# Everything on sale, newest first
+curl http://localhost:5000/api/inventory
+
+# Urea in Hyderabad between 250 and 350 rupees
+curl "http://localhost:5000/api/inventory?search=urea&city=Hyderabad&minPrice=250&maxPrice=350&page=1&limit=10"
+
+# Cheapest first, in one category
+curl "http://localhost:5000/api/inventory?categoryId=CATEGORY_ID&sortBy=price&sortOrder=asc"
+
+# Everything one shop sells
+curl "http://localhost:5000/api/inventory?shopId=SHOP_ID"
+```
+
+Response:
+
+```json
+{
+  "success": true,
+  "message": "Listings fetched successfully",
+  "data": {
+    "listings": [
+      {
+        "id": "8324c15e-81f1-4961-90c8-affe1f476fef",
+        "price": "270.50",
+        "availableQuantity": 100,
+        "product": {
+          "id": "da3980c1-d000-4c23-a98a-5f752d32e84d",
+          "name": "Urea",
+          "brand": "IFFCO",
+          "description": null,
+          "composition": "46% N",
+          "unit": "45 kg bag",
+          "imageUrl": null,
+          "category": { "id": "43dc7d69-...", "name": "Nitrogen" }
+        },
+        "shop": {
+          "id": "425dd178-e3aa-4f11-a60f-cd8b60f42236",
+          "shopName": "Ravi Agro",
+          "address": "12 Market Road",
+          "city": "Hyderabad",
+          "state": "Telangana",
+          "pincode": "500001"
+        },
+        "createdAt": "2026-12-30T11:40:00.000Z"
+      }
+    ],
+    "pagination": { "page": 1, "limit": 10, "total": 1, "totalPages": 1 }
+  }
+}
+```
+
+### Database changes in this step
+
+The `Inventory` model from Step 2 already had everything needed, including the unique
+`(shopId, productId)` constraint, a `Decimal` price and integer quantities. Migration
+`20261230160000_inventory_listing_indexes` only adds two indexes for the public listing
+page: `(isAvailable, price)` and `createdAt`. Apply it with `npm run db:migrate`
+(development) or `npm run db:deploy` (production).
+
+## Cart
+
+### Overview
+
+A farmer collects what they want to buy in a cart before ordering. Only users with the
+`FARMER` role have a cart; Shop Owners and Super Admins get `403` on every cart route.
+
+- **One cart per farmer.** It is created automatically the first time they add something.
+  There is no cart ID in any URL: the cart is always the logged-in farmer's own, taken from
+  the login token.
+- **A cart line points at an inventory item**, which is one product at one shop. It does
+  not point at a product.
+- **A cart stores only two things per line:** which inventory item, and how many. It stores
+  no prices and reserves no stock.
+
+### Workflow
+
+1. The farmer browses `GET /api/inventory` and picks a listing (`id`).
+2. `POST /api/cart/items` with that `inventoryId` and a `quantity`.
+3. `GET /api/cart` shows every line with today's price, a subtotal, and the cart total.
+4. `PATCH` changes a quantity, `DELETE` removes a line or empties the cart.
+5. Checkout checks prices and stock once more before creating an order. See [Orders](#orders).
+
+### Multi-shop carts
+
+One cart can hold items from any number of shops:
+
+```text
+Cart of Ravi
+├── Urea    from Shop A   x 5   @ 270.50
+├── Urea    from Shop B   x 4   @ 255.00   <- same product, different shop: a separate line
+├── DAP     from Shop B   x 2   @ 1350.25
+└── Potash  from Shop C   x 1   @ 900.00
+```
+
+Because a line points at an inventory item, the shop is always known, and the same catalog
+product from two shops is two lines with two prices. Each line in the response carries its
+own `shop`, and `shopCount` says how many shops the cart spans.
+
+### Quantity rules
+
+- Quantity must be a whole number from 1 to 10,000.
+- **Adding** a listing that is already in the cart **adds to** its quantity (2 in the cart
+  plus 3 requested gives 5). A second line is never created; the database enforces this
+  with a unique `(cartId, inventoryId)` constraint.
+- **Updating** a line **replaces** its quantity with the number sent.
+- The resulting quantity can never exceed the available stock. If it would, the request is
+  refused with `409` and the message says how many are available.
+
+### Price and stock rules
+
+- **Prices are never accepted from the client** and never stored in the cart. `unitPrice`
+  is the shop's price at the moment the cart is read. If a shop changes its price, the cart
+  shows the new price next time.
+- **A cart is not a reservation.** Adding to a cart does not change `reservedQuantity`, so
+  the same last bag can be in several farmers' carts. Stock is committed only when an order
+  is placed.
+- **Every read re-checks every line** against the live inventory, using the same rule that
+  decides what is on sale (see [When is a listing on sale?](#when-is-a-listing-on-sale)).
+  Each line gets a `status`:
+
+| `status`             | Meaning                                            | `issue`                                                        |
+| -------------------- | -------------------------------------------------- | -------------------------------------------------------------- |
+| `AVAILABLE`          | Can be bought in this quantity                     | `null`                                                         |
+| `INSUFFICIENT_STOCK` | On sale, but fewer are left than the cart asks for | `Only 3 available, but your cart has 8`                        |
+| `UNAVAILABLE`        | Cannot be bought right now                         | Out of stock, off sale, product withdrawn, or shop not selling |
+
+- **Quantities are never changed silently.** If stock drops below what is in the cart, the
+  line keeps its quantity and is flagged; the farmer decides what to do. `hasIssues` is
+  `true` when any line is not `AVAILABLE`.
+- An `UNAVAILABLE` line cannot be updated, only removed. Adding an unavailable listing is
+  refused with `409`.
+- If a shop deletes a listing, it disappears from all carts.
+- `totalAmount` adds up every line at today's prices, including lines that currently have
+  an issue. It is an estimate, not a final order price.
+
+### Get my cart
+
+```bash
+curl http://localhost:5000/api/cart -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+```
+
+```json
+{
+  "success": true,
+  "message": "Cart retrieved successfully",
+  "data": {
+    "items": [
+      {
+        "id": "b2f7c1de-1111-4a6e-9a51-0c9b1c8d2e10",
+        "inventoryId": "8cf929df-ed49-4636-a7b5-8b5f4c8661d6",
+        "productName": "Urea",
+        "shopName": "Shop A",
+        "quantity": 5,
+        "unitPrice": "270.50",
+        "subtotal": "1352.50",
+        "availableQuantity": 10,
+        "status": "AVAILABLE",
+        "issue": null,
+        "product": {
+          "id": "da3980c1-d000-4c23-a98a-5f752d32e84d",
+          "name": "Urea",
+          "brand": "IFFCO",
+          "unit": "45 kg bag",
+          "imageUrl": null,
+          "category": { "id": "43dc7d69-...", "name": "Nitrogen" }
+        },
+        "shop": {
+          "id": "425dd178-e3aa-4f11-a60f-cd8b60f42236",
+          "shopName": "Shop A",
+          "city": "Hyderabad",
+          "state": "Telangana"
+        },
+        "addedAt": "2026-12-30T11:50:00.000Z"
+      }
+    ],
+    "itemCount": 1,
+    "totalItems": 5,
+    "shopCount": 1,
+    "totalAmount": "1352.50",
+    "hasIssues": false
+  }
+}
+```
+
+- `id` is the cart line's ID; use it as `:itemId` when updating or removing.
+- `itemCount` is the number of lines; `totalItems` is the number of units across them.
+- A farmer who has never added anything gets the same shape with an empty `items` array
+  and `"totalAmount": "0.00"`.
+
+Every cart endpoint returns this same cart object in `data`, already recalculated, so a
+client can redraw the cart after any action.
+
+### Add an item
+
+`POST /api/cart/items` accepts only `inventoryId` and `quantity`. Anything else, such as
+`price`, `productId`, `shopId` or a user ID, is ignored.
+
+```bash
+curl -X POST http://localhost:5000/api/cart/items \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"inventoryId":"INVENTORY_ID","quantity":2}'
+```
+
+- `201` with `"Item added to cart successfully"` when a new line is created.
+- `200` with `"Item is already in your cart, so its quantity was increased"` when the
+  listing was already there.
+
+Errors:
+
+| Status | When                                                                                    |
+| ------ | --------------------------------------------------------------------------------------- |
+| `400`  | Invalid `inventoryId` or `quantity`                                                     |
+| `404`  | The inventory item does not exist                                                       |
+| `409`  | The item cannot be bought (shop not selling, product withdrawn, off sale, out of stock) |
+| `409`  | Not enough stock for the resulting quantity                                             |
+
+```json
+{
+  "success": false,
+  "message": "Only 10 available. You already have 5 in your cart, so you can add at most 5 more."
+}
+```
+
+### Update, remove, clear
+
+```bash
+# Set a line's quantity to 3
+curl -X PATCH http://localhost:5000/api/cart/items/ITEM_ID \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"quantity":3}'
+
+# Remove one line
+curl -X DELETE http://localhost:5000/api/cart/items/ITEM_ID \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+
+# Empty the cart
+curl -X DELETE http://localhost:5000/api/cart \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+```
+
+A line that is not in your cart returns `404 Cart item not found`, whether it belongs to
+another farmer or does not exist. Clearing removes only your own lines.
+
+### Database
+
+No schema change was needed. The `Cart` and `CartItem` models from Step 2 already provide
+one cart per user (`userId` is unique), one line per listing per cart
+(`(cartId, inventoryId)` is unique), a `CHECK` that quantity is at least 1, and cascading
+deletes from cart and inventory to cart lines.
+
+## Orders
+
+### Architecture
+
+A farmer can buy from several shops in one checkout. One checkout creates three levels of
+records:
+
+```text
+Order                    one checkout: order number, total, delivery address
+├── ShopOrder (Shop A)   the part Shop A must fulfil: its subtotal and its own status
+│   ├── OrderItem        Fertilizer A x 2
+│   └── OrderItem        Fertilizer C x 3
+└── ShopOrder (Shop B)   the part Shop B must fulfil
+    └── OrderItem        Fertilizer B x 1
+```
+
+So a cart with three items from two shops becomes **1 Order, 2 ShopOrders, 3 OrderItems**.
+
+- **Each shop works independently.** A shop sees and updates only its own ShopOrder. It
+  never sees the other shops' items or the order's overall total.
+- **Orders are snapshots.** Every OrderItem stores its own copy of the product name, brand,
+  unit and unit price, and every ShopOrder stores the shop's name, city and state. Changing
+  the catalog, a price or a shop later does not change any existing order.
+- **Order history is never deleted.** There is no delete endpoint; cancelling changes a
+  status. Shops and products that appear in orders cannot be deleted from the database.
+- **Order numbers** look like `AGM-20261230-7K3QXD` and are unique.
+
+### Checkout
+
+`POST /api/orders/checkout` (FARMER only)
+
+The request says only where to deliver. What is bought comes from the cart, and every
+price and total is calculated on the server. Items, prices, totals, shop IDs or product
+names in the request are ignored.
+
+| Field             | Rules                                                           |
+| ----------------- | --------------------------------------------------------------- |
+| `deliveryAddress` | Required, 5 to 255 characters                                   |
+| `deliveryCity`    | Required                                                        |
+| `deliveryState`   | Required                                                        |
+| `deliveryPincode` | Required, 6-digit PIN code                                      |
+| `deliveryName`    | Optional; defaults to the name on your account                  |
+| `deliveryPhone`   | Optional 10-digit mobile; defaults to the phone on your account |
+
+```bash
+curl -X POST http://localhost:5000/api/orders/checkout \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "deliveryAddress": "Plot 5, Green Farm",
+    "deliveryCity": "Warangal",
+    "deliveryState": "Telangana",
+    "deliveryPincode": "506001"
+  }'
+```
+
+Response `201`:
+
+```json
+{
+  "success": true,
+  "message": "Order placed successfully",
+  "data": {
+    "order": {
+      "id": "0d3f6c1e-7a52-4c0e-9d0b-2f3a1b6c9e11",
+      "orderNumber": "AGM-20261230-7K3QXD",
+      "status": "PENDING",
+      "totalAmount": "4591.25",
+      "delivery": {
+        "name": "Ravi Kumar",
+        "phone": "9876543212",
+        "address": "Plot 5, Green Farm",
+        "city": "Warangal",
+        "state": "Telangana",
+        "pincode": "506001"
+      },
+      "createdAt": "2026-12-30T12:00:00.000Z",
+      "updatedAt": "2026-12-30T12:00:00.000Z",
+      "shopOrders": [
+        {
+          "id": "5b8e2f0a-1c4d-4e6f-8a9b-0c1d2e3f4a5b",
+          "status": "PLACED",
+          "subtotal": "3241.00",
+          "shop": {
+            "id": "425dd178-...",
+            "shopName": "Shop A",
+            "city": "Hyderabad",
+            "state": "Telangana"
+          },
+          "cancellationReason": null,
+          "cancelledAt": null,
+          "createdAt": "2026-12-30T12:00:00.000Z",
+          "updatedAt": "2026-12-30T12:00:00.000Z",
+          "items": [
+            {
+              "id": "9a1b2c3d-...",
+              "productId": "da3980c1-...",
+              "productName": "Potash",
+              "productBrand": "IPL",
+              "unit": "50 kg bag",
+              "quantity": 3,
+              "unitPrice": "900.00",
+              "subtotal": "2700.00"
+            },
+            {
+              "id": "7e6d5c4b-...",
+              "productId": "c2fa5346-...",
+              "productName": "Urea",
+              "productBrand": "IFFCO",
+              "unit": "45 kg bag",
+              "quantity": 2,
+              "unitPrice": "270.50",
+              "subtotal": "541.00"
+            }
+          ]
+        },
+        {
+          "id": "3c2b1a09-...",
+          "status": "PLACED",
+          "subtotal": "1350.25",
+          "shop": {
+            "id": "106ceb37-...",
+            "shopName": "Shop B",
+            "city": "Pune",
+            "state": "Telangana"
+          },
+          "cancellationReason": null,
+          "cancelledAt": null,
+          "createdAt": "2026-12-30T12:00:00.000Z",
+          "updatedAt": "2026-12-30T12:00:00.000Z",
+          "items": [
+            {
+              "id": "1f2e3d4c-...",
+              "productId": "d98bfae3-...",
+              "productName": "DAP",
+              "productBrand": "IFFCO",
+              "unit": "50 kg bag",
+              "quantity": 1,
+              "unitPrice": "1350.25",
+              "subtotal": "1350.25"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
+```
+
+What the server does, all inside **one database transaction**:
+
+1. Locks the farmer's cart, so a double click cannot create two orders.
+2. Reads the cart together with the current state of every listing, product, category and
+   shop.
+3. Checks every line with the same rule as the cart: shop approved, product and category
+   active, listing switched on, enough stock.
+4. Reserves the stock for each line with an atomic update, and takes the latest price from
+   that same statement.
+5. Groups the lines by shop and calculates subtotals and the total.
+6. Creates the Order, its ShopOrders and their OrderItems.
+7. Empties the cart.
+
+If anything fails, the whole transaction is rolled back: no order, no reserved stock, and
+the cart is left exactly as it was. There is never a partial order.
+
+Errors:
+
+| Status | When                                                                           |
+| ------ | ------------------------------------------------------------------------------ |
+| `400`  | The cart is empty, or the delivery details are invalid                         |
+| `409`  | One or more lines cannot be ordered; `errors` lists every problem              |
+| `409`  | An item was sold to someone else at the same moment; review the cart and retry |
+
+```json
+{
+  "success": false,
+  "message": "Some items in your cart cannot be ordered. Update your cart and try again.",
+  "errors": [
+    {
+      "field": "items.30e86d0c-824b-4122-90f9-c83f4df6f099",
+      "message": "Urea (Shop A): Only 2 available, but your cart has 3"
+    },
+    {
+      "field": "items.ee69d03b-ef3e-4b10-85a0-f3763db721c5",
+      "message": "DAP (Shop B): The shop has taken this item off sale"
+    }
+  ]
+}
+```
+
+The ID after `items.` is the cart line's ID.
+
+### Inventory stock handling
+
+**Stock is reserved at checkout and deducted when the order ships.** This follows the
+inventory design from Step 6, where `reservedQuantity` means "units promised to orders
+still in progress".
+
+| Event                          | `stockQuantity` | `reservedQuantity` | `availableQuantity` |
+| ------------------------------ | --------------- | ------------------ | ------------------- |
+| Checkout of `n` units          | unchanged       | `+ n`              | `- n`               |
+| Shop marks the order `SHIPPED` | `- n`           | `- n`              | unchanged           |
+| Cancelled before shipping      | unchanged       | `- n`              | `+ n`               |
+
+- `stockQuantity` always matches what is physically in the shop: it only goes down when
+  goods actually leave.
+- From the moment of checkout the units are no longer available to other farmers.
+- A shop owner cannot set stock below the reserved amount, and cannot delete a listing
+  that has reserved units, so a reservation cannot be lost.
+
+**Preventing overselling.** Each stock movement is one SQL statement that checks and
+changes the numbers together, for example for a reservation:
+
+```sql
+UPDATE inventory
+SET "reservedQuantity" = "reservedQuantity" + 4
+WHERE id = '...' AND "isAvailable" = true
+  AND "stockQuantity" - "reservedQuantity" >= 4
+RETURNING price;
+```
+
+If two farmers check out the last 4 units at the same moment, PostgreSQL locks the row for
+the first update; the second waits, then sees that nothing is left, matches no row, and
+that checkout is refused with `409`. Stock is never updated from a number read earlier, and
+the `CHECK` constraints from Step 2 remain as a final guard against negative stock.
+The code is in `src/modules/inventory/inventory.stock.ts`.
+
+### Farmer order endpoints
+
+```bash
+# My orders, newest first. Optional: page, limit, status
+curl "http://localhost:5000/api/orders?status=PENDING&page=1&limit=10" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+
+# One order
+curl http://localhost:5000/api/orders/ORDER_ID \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+```
+
+The list returns `{ "orders": [...], "pagination": {...} }`; each order has the shape shown
+under [Checkout](#checkout). `status` filters on the order's overall status. You can only
+see orders you placed: someone else's order returns `404 Order not found`.
+
+A farmer who later becomes a `SHOP_OWNER` can still view and cancel the orders they placed
+earlier, but only farmers can check out.
+
+### Shop owner order endpoints
+
+A shop owner works with **shop orders**: the part of each order that belongs to one of
+their shops.
+
+```bash
+# All shop orders of my shops, newest first. Optional: shopId, status, page, limit
+curl "http://localhost:5000/api/shop-orders?shopId=SHOP_ID&status=PLACED" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+
+# One shop order
+curl http://localhost:5000/api/shop-orders/SHOP_ORDER_ID \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+
+# Move it to the next status
+curl -X PATCH http://localhost:5000/api/shop-orders/SHOP_ORDER_ID/status \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"CONFIRMED"}'
+
+# Cancel (a reason is required)
+curl -X PATCH http://localhost:5000/api/shop-orders/SHOP_ORDER_ID/status \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"CANCELLED","reason":"Stock damaged in storage"}'
+```
+
+A shop order looks like this:
+
+```json
+{
+  "success": true,
+  "message": "Order status changed to CONFIRMED",
+  "data": {
+    "shopOrder": {
+      "id": "5b8e2f0a-1c4d-4e6f-8a9b-0c1d2e3f4a5b",
+      "orderId": "0d3f6c1e-7a52-4c0e-9d0b-2f3a1b6c9e11",
+      "orderNumber": "AGM-20261230-7K3QXD",
+      "status": "CONFIRMED",
+      "allowedNextStatuses": ["PROCESSING", "CANCELLED"],
+      "subtotal": "3241.00",
+      "shop": { "id": "425dd178-...", "shopName": "Shop A" },
+      "delivery": {
+        "name": "Ravi Kumar",
+        "phone": "9876543212",
+        "address": "Plot 5, Green Farm",
+        "city": "Warangal",
+        "state": "Telangana",
+        "pincode": "506001"
+      },
+      "cancellationReason": null,
+      "cancelledAt": null,
+      "placedAt": "2026-12-30T12:00:00.000Z",
+      "updatedAt": "2026-12-30T12:05:00.000Z",
+      "items": [
+        {
+          "id": "9a1b2c3d-...",
+          "productId": "da3980c1-...",
+          "productName": "Potash",
+          "productBrand": "IPL",
+          "unit": "50 kg bag",
+          "quantity": 3,
+          "unitPrice": "900.00",
+          "subtotal": "2700.00"
+        }
+      ]
+    }
+  }
+}
+```
+
+`allowedNextStatuses` tells a client which buttons to show. Ownership is checked in the
+service on every request: a shop order of someone else's shop returns
+`404 Shop order not found`, and filtering the list by a shop you do not own returns an
+empty list. Owners can keep fulfilling existing orders even if their shop is later
+suspended, so farmers still receive what they paid for.
+
+### Status transitions
+
+A shop order moves one step at a time:
+
+```text
+PLACED ─► CONFIRMED ─► PROCESSING ─► READY_FOR_DISPATCH ─► SHIPPED ─► DELIVERED
+   │           │            │                 │
+   └───────────┴────────────┴─────────────────┴──► CANCELLED
+```
+
+| From                 | Allowed next                      | Stock effect of the move                |
+| -------------------- | --------------------------------- | --------------------------------------- |
+| `PLACED`             | `CONFIRMED`, `CANCELLED`          |                                         |
+| `CONFIRMED`          | `PROCESSING`, `CANCELLED`         |                                         |
+| `PROCESSING`         | `READY_FOR_DISPATCH`, `CANCELLED` |                                         |
+| `READY_FOR_DISPATCH` | `SHIPPED`, `CANCELLED`            | `SHIPPED` deducts the stock             |
+| `SHIPPED`            | `DELIVERED`                       |                                         |
+| `DELIVERED`          | none (final)                      |                                         |
+| `CANCELLED`          | none (final)                      | Entering it releases the reserved stock |
+
+Since Step 9 a shop can only move an order forward once it is **paid**; an unpaid order can
+only be cancelled. `allowedNextStatuses` on a shop order already takes this into account.
+See [Order and payment states](#order-and-payment-states).
+
+Steps cannot be skipped or reversed, and a shipped order cannot be cancelled. Anything
+else returns `409`:
+
+```json
+{
+  "success": false,
+  "message": "An order cannot go from PLACED to SHIPPED. Allowed next: CONFIRMED, CANCELLED."
+}
+```
+
+**The parent order's status is never set directly.** It is recalculated from its shop
+orders, in the same transaction as every shop order change. Cancelled shop orders are
+ignored unless all of them are cancelled:
+
+| Shop orders (ignoring cancelled ones)               | Order status |
+| --------------------------------------------------- | ------------ |
+| All cancelled                                       | `CANCELLED`  |
+| All `DELIVERED`                                     | `DELIVERED`  |
+| All `SHIPPED` or `DELIVERED`                        | `SHIPPED`    |
+| All `PLACED`                                        | `PENDING`    |
+| All `CONFIRMED`                                     | `CONFIRMED`  |
+| Anything else (in progress, or at different stages) | `PROCESSING` |
+
+For example, Shop A `DELIVERED` and Shop B `CANCELLED` gives `DELIVERED`; Shop A `SHIPPED`
+and Shop B `PLACED` gives `PROCESSING`.
+
+### Cancellation policy
+
+`PATCH /api/orders/:orderId/cancel` (the user who placed the order). The body is optional
+and may contain a `reason`.
+
+```bash
+curl -X PATCH http://localhost:5000/api/orders/ORDER_ID/cancel \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"reason":"Ordered by mistake"}'
+```
+
+**Policy: cancelling an order cancels every shop order that has not shipped yet.**
+
+- Shop orders in `PLACED`, `CONFIRMED`, `PROCESSING` or `READY_FOR_DISPATCH` are cancelled,
+  and their reserved stock is released back to the shop.
+- Shop orders that are `SHIPPED` or `DELIVERED` are **not touched**. They are reported in
+  `notCancelled`, and the message says so, so nothing is cancelled or kept silently.
+- If nothing can be cancelled, the request fails with `409`: either
+  `This order has already been cancelled`, or
+  `This order can no longer be cancelled because it has already been shipped or delivered`.
+
+Response when one shop had already shipped:
+
+```json
+{
+  "success": true,
+  "message": "The parts of your order that had not shipped were cancelled. The parts already shipped or delivered were not.",
+  "data": {
+    "order": { "status": "SHIPPED", "...": "..." },
+    "cancelledShopOrderIds": ["3c2b1a09-..."],
+    "notCancelled": [{ "shopOrderId": "5b8e2f0a-...", "shopName": "Shop A", "status": "SHIPPED" }]
+  }
+}
+```
+
+When everything was cancelled, the message is `Order cancelled successfully`, the order's
+status is `CANCELLED`, and `notCancelled` is empty.
+
+**Stock is restored exactly once.** Cancelling a shop order is an update that only matches
+while the shop order is still in the status that was read. If two cancellations arrive
+together, or the farmer cancels at the moment the shop ships, only one of them matches; the
+other gets `409` and changes nothing. The status change and the stock release are in the
+same transaction, so one cannot happen without the other. A shop cancelling through
+`PATCH /api/shop-orders/:shopOrderId/status` uses the same code.
+
+No stock is restored for shipped or delivered goods; returns and refunds are not part of
+this step.
+
+### Database changes in this step
+
+Migration `20261230180000_shop_orders`:
+
+- Adds the `shop_orders` table and the `ShopOrderStatus` enum.
+- `order_items` now belongs to a shop order (`shopOrderId`) instead of directly to an
+  order, gains `productBrand` and an optional `inventoryId`, and loses `orderId`, `shopId`
+  and its own `status`.
+- `orders` is unchanged. The order's `status` keeps the existing `OrderStatus` enum.
+
+The migration expects `order_items` to be empty, which is true for any database that has
+not had checkout before. Apply it with `npm run db:migrate` (development) or
+`npm run db:deploy` (production).
+
+## Payments
+
+### Architecture
+
+Farmers pay online through **Razorpay**. One payment covers the **whole order** (all its
+shops), because the farmer checks out once.
+
+```text
+Order ──< Payment ──< Refund          payment_webhook_events (handled webhook IDs)
+```
+
+Three different statuses are involved. They are deliberately kept apart:
+
+| Status                  | Answers                         | Values                                         |
+| ----------------------- | ------------------------------- | ---------------------------------------------- |
+| `Payment.paymentStatus` | What happened to one _attempt_? | see [Payment statuses](#payment-statuses)      |
+| `Order.paymentStatus`   | Is the _order_ paid for?        | `UNPAID`, `PAID`, `EXPIRED`                    |
+| `ShopOrder.status`      | Has the _shop_ delivered?       | `PLACED` … `DELIVERED` (see [Orders](#orders)) |
+
+Paying changes only the first two. It never confirms, ships or delivers anything; that is
+still the shop's job. A failed payment does not cancel the order either: the farmer can
+try again until the payment window closes.
+
+The code is in `src/modules/payments/`:
+
+| File                                                                                                                 | Responsibility                                                           |
+| -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `payment.gateway.ts`                                                                                                 | **The only file that knows Razorpay.** SDK calls and signature checks    |
+| `payment.service.ts`                                                                                                 | Start a payment, confirm it, payment history                             |
+| `payment.reconcile.ts`                                                                                               | The one place where a payment is accepted (used by verify _and_ webhook) |
+| `payment.webhook.ts`                                                                                                 | The webhook route: raw body, signature, duplicate detection              |
+| `payment.expiry.ts`                                                                                                  | Expires unpaid orders and releases their stock                           |
+| `payment.refund.ts`                                                                                                  | Refunds                                                                  |
+| `payment.rules.ts`                                                                                                   | Shared helpers (row locks, rupees ↔ paise)                               |
+| `payment.routes.ts`, `payment.admin.routes.ts`, `payment.controller.ts`, `payment.validation.ts`, `payment.types.ts` | Routing and input checks                                                 |
+
+To use another provider later, implement the `PaymentGateway` interface in
+`payment.gateway.ts` a second time. Order and payment logic do not change.
+
+**What is never stored or seen:** card numbers, CVVs, UPI PINs. The farmer types them into
+Razorpay's own form, and they go from the browser straight to Razorpay. This server only
+stores identifiers, amounts and statuses.
+
+### Razorpay configuration
+
+1. Create an account at <https://razorpay.com> and stay in **Test Mode** while developing.
+2. Dashboard → **Account & Settings → API Keys → Generate Test Key**. You get a _Key ID_
+   (starts with `rzp_test_`) and a _Key Secret_ (shown once).
+3. Put both in `.env` (never in source code, never in Git):
+
+   ```bash
+   RAZORPAY_KEY_ID=rzp_test_xxxxxxxxxxxxxx
+   RAZORPAY_KEY_SECRET=your_key_secret
+   ```
+
+4. Set up the webhook (next section) and add `RAZORPAY_WEBHOOK_SECRET`.
+5. Restart the server.
+
+| Variable                       | Secret?                  | Used for                                                     |
+| ------------------------------ | ------------------------ | ------------------------------------------------------------ |
+| `RAZORPAY_KEY_ID`              | No. Sent to the frontend | Opening Razorpay's checkout form                             |
+| `RAZORPAY_KEY_SECRET`          | **Yes. Server only**     | Calling Razorpay's API; checking the checkout signature      |
+| `RAZORPAY_WEBHOOK_SECRET`      | **Yes. Server only**     | Checking that a webhook really came from Razorpay            |
+| `PAYMENT_WINDOW_MINUTES`       | No                       | How long an order may stay unpaid (default 30)               |
+| `PAYMENT_EXPIRY_SWEEP_SECONDS` | No                       | How often overdue orders are expired (default 60, `0` = off) |
+
+Without the two keys the API still starts; the payment endpoints answer `503 Online
+payments are not configured on this server`.
+
+The npm package `razorpay` (Razorpay's official Node SDK) is used for API calls.
+
+> **Recommended dashboard setting:** Account & Settings → Payment Capture → **Automatic
+> capture**. The server also captures an authorised payment itself when it confirms one, so
+> either setting works, but automatic capture means money is collected even if the farmer's
+> browser closes early.
+
+### Webhook configuration
+
+A webhook is Razorpay calling _your_ server to say "this payment succeeded". It is the
+safety net for the case where the farmer pays and then closes the browser before the
+frontend can call `/api/payments/verify`.
+
+1. Dashboard → **Account & Settings → Webhooks → Add New Webhook**.
+2. **Webhook URL:** `https://YOUR_DOMAIN/api/payments/webhook`
+   Razorpay must be able to reach it from the internet, so `localhost` does not work. For
+   local testing, expose your machine with a tunnel (for example `ngrok http 5000`) and use
+   the HTTPS address it gives you.
+3. **Secret:** invent a long random string and type it in. Put the same value in `.env` as
+   `RAZORPAY_WEBHOOK_SECRET`. This is _not_ the API key secret.
+
+   ```bash
+   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+   ```
+
+4. **Active Events:** tick exactly these:
+
+   | Event                | What the server does                                             |
+   | -------------------- | ---------------------------------------------------------------- |
+   | `payment.authorized` | Checks with Razorpay, collects the money, marks the order paid   |
+   | `payment.captured`   | Checks with Razorpay, marks the order paid                       |
+   | `order.paid`         | Same check (whichever of the three arrives first does the work)  |
+   | `payment.failed`     | Records the failed attempt; the order stays unpaid and retryable |
+   | `refund.processed`   | Marks the refund done and adds it to the amount refunded         |
+   | `refund.failed`      | Marks the refund failed                                          |
+
+   Any other event is acknowledged and ignored.
+
+5. Save. Test and Live mode have **separate** webhooks and secrets.
+
+How the endpoint protects itself:
+
+- **No login.** Razorpay cannot send a JWT. The signature is the proof instead.
+- **Raw body.** Razorpay signs the request body byte for byte (HMAC-SHA256 with the webhook
+  secret, sent in `X-Razorpay-Signature`). The route is mounted _before_ `express.json()`
+  and reads the untouched bytes with `express.raw()`; see `src/app.ts`. A missing or wrong
+  signature gets `400` and nothing in the body is read.
+- **Duplicates.** Razorpay may deliver the same event more than once. Each delivery carries
+  `X-Razorpay-Event-Id`; handled IDs are saved in `payment_webhook_events` and a repeat is
+  answered `200` without doing anything. On top of that the handlers themselves are safe to
+  repeat.
+- **Retries.** If Razorpay or the database cannot be reached while handling an event, the
+  server answers `5xx` and does _not_ save the event ID, so Razorpay delivers it again later.
+
+### Payment flow
+
+```text
+ Frontend                         AgroMart API                         Razorpay
+    │  POST /orders/checkout          │                                    │
+    │────────────────────────────────►│ order created, stock reserved      │
+    │  POST /payments/initiate        │                                    │
+    │────────────────────────────────►│── create order (amount from DB) ──►│
+    │◄─ keyId, gatewayOrderId, amount─│◄──────────── order_xxx ────────────│
+    │  open Razorpay checkout form ──────────────────────────────────────►│
+    │◄─ razorpay_order_id, razorpay_payment_id, razorpay_signature ────────│
+    │  POST /payments/verify          │                                    │
+    │────────────────────────────────►│ 1. check signature                 │
+    │                                 │── 2. fetch payment ───────────────►│
+    │                                 │ 3. compare order, amount, currency │
+    │◄──────── order is PAID ─────────│ 4. mark payment + order (1 txn)    │
+    │                                 │◄──── webhook payment.captured ─────│
+    │                                 │ same check; already done → no-op   │
+```
+
+### Start a payment
+
+`POST /api/payments/initiate` (FARMER). Send only the order ID. The amount is always the
+order total stored in the database; an `amount` in the request is ignored.
+
+```bash
+curl -X POST http://localhost:5000/api/payments/initiate \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"orderId":"ORDER_ID"}'
+```
+
+```json
+{
+  "success": true,
+  "message": "Payment started. Complete it in the payment window.",
+  "data": {
+    "payment": {
+      "id": "3982ceb9-…",
+      "orderId": "e0481dcd-…",
+      "paymentReference": "PAY-20261230-BQXBUV4A",
+      "status": "CREATED",
+      "amount": "1891.25",
+      "currency": "INR",
+      "amountRefunded": "0.00",
+      "paymentMethod": "ONLINE",
+      "method": null,
+      "failureReason": null,
+      "createdAt": "2026-12-30T12:33:52.426Z",
+      "paidAt": null,
+      "refunds": []
+    },
+    "checkout": {
+      "keyId": "rzp_test_xxxxxxxxxxxxxx",
+      "gatewayOrderId": "order_Ab12Cd34Ef56Gh",
+      "amount": 189125,
+      "currency": "INR",
+      "orderNumber": "AGM-20261230-7EDDA3",
+      "expiresAt": "2026-12-30T13:03:52.000Z"
+    }
+  }
+}
+```
+
+`checkout.amount` is in **paise** (189125 = ₹1891.25), which is what Razorpay expects.
+The frontend passes the `checkout` values to Razorpay's form:
+
+```js
+new Razorpay({
+  key: checkout.keyId,
+  order_id: checkout.gatewayOrderId,
+  amount: checkout.amount,
+  currency: checkout.currency,
+  handler: (response) => {
+    // POST response.razorpay_order_id, razorpay_payment_id and razorpay_signature
+    // to /api/payments/verify
+  },
+}).open();
+```
+
+| Situation                                   | Response                                                   |
+| ------------------------------------------- | ---------------------------------------------------------- |
+| First call                                  | `201`, a new attempt                                       |
+| Called again while an attempt is unfinished | `200`, the **same** attempt and gateway order              |
+| Previous attempt failed                     | `201`, a new attempt (the failed one stays in the history) |
+| Order already paid                          | `409`                                                      |
+| Order cancelled                             | `409`                                                      |
+| Payment window closed                       | `409`; the order is expired on the spot                    |
+| Someone else's order, or no such order      | `404`                                                      |
+| Razorpay unreachable                        | `502`                                                      |
+
+The order row is locked while this runs, so two simultaneous calls cannot create two
+gateway orders.
+
+### Confirm a payment
+
+`POST /api/payments/verify` (FARMER). Send the three values Razorpay's form returned,
+unchanged:
+
+```bash
+curl -X POST http://localhost:5000/api/payments/verify \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "razorpay_order_id": "order_Ab12Cd34Ef56Gh",
+    "razorpay_payment_id": "pay_Zz98Yy76Xx54Ww",
+    "razorpay_signature": "9ef4dffbfd84f1318f6739a3ce19f9d85851857ae648f114332d8401e0949a3d"
+  }'
+```
+
+What the browser sends is treated as a claim, not as proof. The server:
+
+1. finds its own payment attempt for that gateway order, and checks the order belongs to
+   the logged-in farmer (otherwise `404`);
+2. checks the signature with the key secret (otherwise `400`);
+3. **asks Razorpay's API** for the payment, and checks that it belongs to that gateway
+   order and that amount and currency match what we asked for;
+4. collects ("captures") the money if Razorpay has only authorised it;
+5. in one database transaction, holding a lock on the order, marks the payment `SUCCESS`
+   and the order `PAID`.
+
+| Result                                   | Status | `data.payment.status`         | `data.order.paymentStatus` |
+| ---------------------------------------- | ------ | ----------------------------- | -------------------------- |
+| Paid                                     | `200`  | `SUCCESS`                     | `PAID`                     |
+| Same verification sent again             | `200`  | `SUCCESS`                     | `PAID` (nothing changes)   |
+| Razorpay has no final answer yet         | `202`  | `PENDING`                     | `UNPAID`                   |
+| The payment failed                       | `402`  | `FAILED`                      | `UNPAID` (retry allowed)   |
+| Amount or currency does not match        | `409`  | unchanged                     | unchanged                  |
+| Payment belongs to another gateway order | `400`  | unchanged                     | unchanged                  |
+| Order no longer payable, money not taken | `409`  | `FAILED` / `EXPIRED`          | unchanged                  |
+| Order no longer payable, money was taken | `409`  | `REFUND_PENDING` → `REFUNDED` | unchanged                  |
+
+The webhook goes through exactly the same steps 3 to 5, so it does not matter which arrives
+first, or whether both do: the second finds the payment already settled and changes nothing.
+
+### Payment history
+
+`GET /api/payments/order/:orderId` (FARMER, or a SHOP_OWNER for orders they placed
+themselves). Every attempt for the order, newest first.
+
+```bash
+curl http://localhost:5000/api/payments/order/ORDER_ID \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+```
+
+```json
+{
+  "success": true,
+  "message": "Payment history fetched successfully",
+  "data": {
+    "order": {
+      "id": "e0481dcd-…",
+      "orderNumber": "AGM-20261230-7EDDA3",
+      "status": "CONFIRMED",
+      "paymentStatus": "PAID",
+      "totalAmount": "1891.25",
+      "paidAt": "2026-12-30T12:33:52.557Z",
+      "paymentDueBy": null
+    },
+    "payments": [
+      {
+        "paymentReference": "PAY-20261230-BQXBUV4A",
+        "status": "SUCCESS",
+        "amount": "1891.25",
+        "currency": "INR",
+        "amountRefunded": "0.00",
+        "paymentMethod": "ONLINE",
+        "method": "upi",
+        "failureReason": null,
+        "createdAt": "2026-12-30T12:33:52.426Z",
+        "paidAt": "2026-12-30T12:33:52.557Z",
+        "refunds": []
+      },
+      {
+        "paymentReference": "PAY-20261230-K7M8H843",
+        "status": "FAILED",
+        "amount": "1891.25",
+        "failureReason": "Payment was declined by the bank",
+        "paidAt": null
+      }
+    ]
+  }
+}
+```
+
+(Shortened: every payment also has `id` and `orderId`.) Someone else's order returns `404`.
+Gateway IDs, signatures and keys are never included. Orders themselves now also show
+`payment: { status, paidAt, dueBy }`, and shop orders show `paymentStatus`.
+
+### Payment statuses
+
+One row in `payments` is one attempt:
+
+| Status               | Meaning                                                            |
+| -------------------- | ------------------------------------------------------------------ |
+| `CREATED`            | Gateway order exists; the farmer has not paid yet                  |
+| `PENDING`            | Razorpay knows of a payment, but the money is not collected yet    |
+| `SUCCESS`            | Money collected                                                    |
+| `FAILED`             | The attempt failed. Kept as history; a retry creates a new attempt |
+| `EXPIRED`            | Never completed before the order's payment window closed           |
+| `REFUND_PENDING`     | A refund has been requested and is not finished                    |
+| `PARTIALLY_REFUNDED` | Part of the money has been returned                                |
+| `REFUNDED`           | All of the money has been returned                                 |
+
+```text
+CREATED ──► PENDING ──► SUCCESS ──► REFUND_PENDING ──► PARTIALLY_REFUNDED ──► REFUNDED
+   │           │           ▲               │                                     ▲
+   ├───────────┴──► FAILED ┘ (a retry in   └─────────────────────────────────────┘
+   │                          the same form can still succeed)
+   └──► EXPIRED
+```
+
+### Order and payment states
+
+| Event                                  | `Order.paymentStatus` | `Order.status` / shop orders | Stock          |
+| -------------------------------------- | --------------------- | ---------------------------- | -------------- |
+| Checkout                               | `UNPAID`              | `PENDING` / `PLACED`         | Reserved       |
+| Payment attempt fails                  | `UNPAID`              | unchanged                    | Stays reserved |
+| Payment verified                       | `PAID`                | unchanged                    | Stays reserved |
+| Shop ships (only possible once `PAID`) | `PAID`                | `SHIPPED`                    | Deducted       |
+| Farmer or shop cancels before shipping | unchanged             | `CANCELLED`                  | Released       |
+| Payment window closes while `UNPAID`   | `EXPIRED`             | `CANCELLED`                  | Released       |
+
+Rules that follow from the code:
+
+- **A paid order cannot be paid again.** `initiate` refuses, and a second captured payment
+  is refunded automatically (see below).
+- **A cancelled or expired order cannot be paid.** `initiate` refuses.
+- **Shops can only work on paid orders.** While an order is `UNPAID`, a shop owner can
+  cancel their part but cannot confirm, process or ship it. (_This is a change to Step 8,_
+  made so that goods are never shipped for an order that then expires unpaid.)
+- **"Paid" and "stock released" exclude each other.** Marking an order paid and expiring it
+  both start by locking the order row, so they can never run at the same time; whichever
+  goes second sees what the first did.
+
+**Late or duplicate payments.** Money can arrive for an order that can no longer accept it:
+the order expired or was cancelled a moment earlier, or it was already paid through another
+attempt. The system never pretends such an order is paid:
+
+- If Razorpay has only **authorised** the payment, the server does not collect it. The
+  attempt is recorded as not collected and the bank releases the hold.
+- If the money was already **captured**, the payment is recorded truthfully as collected and
+  a **full refund is opened in the same database transaction**, then sent to Razorpay. The
+  order stays `EXPIRED`/`CANCELLED` and no stock is touched.
+
+### Failure and expiration
+
+- A failed attempt is stored with Razorpay's explanation in `failureReason`. The order
+  stays `UNPAID`, its stock stays reserved, and the farmer can call `initiate` again.
+- An order may stay unpaid for `PAYMENT_WINDOW_MINUTES` (default 30) after checkout.
+  `payment.dueBy` on the order shows the deadline.
+- After that it **expires**: every shop order not yet cancelled is cancelled with the
+  reason "Payment was not received in time", the reserved stock is released through the
+  same function ordinary cancellation uses, `Order.paymentStatus` becomes `EXPIRED`, and
+  unfinished attempts become `EXPIRED`.
+- Before expiring an order the server asks Razorpay one last time whether a payment for it
+  went through. If so the order is marked paid instead. If Razorpay cannot be reached, the
+  order is left for the next run.
+- Stock is released **exactly once**: the order row is locked first, the order is expired
+  only if it is still `UNPAID`, and each shop order is cancelled only if it is still in the
+  status that was read.
+
+How expiry is triggered (all three use the same function, `expireUnpaidOrders()`):
+
+| Trigger        | When                                                                        |
+| -------------- | --------------------------------------------------------------------------- |
+| Built-in timer | Every `PAYMENT_EXPIRY_SWEEP_SECONDS` (default 60) **while the server runs** |
+| On demand      | `POST /payments/initiate` on an overdue order expires it immediately        |
+| Script         | `npm run payments:expire`, by hand or from cron                             |
+
+The built-in timer is an ordinary in-process timer, not a job queue. If the server is
+stopped, nothing expires until it starts again (the first run then handles everything
+overdue). If you run several server instances, each has its own timer; that is safe, just
+redundant. To schedule it yourself instead, set `PAYMENT_EXPIRY_SWEEP_SECONDS=0` and add a
+cron entry:
+
+```text
+0-59/5 * * * * cd /path/to/backend && npm run --silent payments:expire
+```
+
+### Refunds
+
+A refund returns money from a successful payment. Refunds are recorded in the `refunds`
+table; a payment can have several partial ones.
+
+**Automatic:** only for late or duplicate payments, as described above.
+
+**Manual:** a Super Admin asks for one. Cancelling a paid order does **not** refund it
+automatically; see the note at the end of this section.
+
+```bash
+# Find payments (optional: status, page, limit)
+curl "http://localhost:5000/api/admin/payments?status=SUCCESS" \
+  -H "Authorization: Bearer ADMIN_ACCESS_TOKEN"
+
+# Refund. Leave "amount" out to refund everything that is refundable.
+curl -X POST http://localhost:5000/api/admin/payments/PAYMENT_ID/refunds \
+  -H "Authorization: Bearer ADMIN_ACCESS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"amount":"350.25","reason":"Shop B cancelled its part","idempotencyKey":"refund-AGM-7EDDA3-1"}'
+```
+
+Checks, made while the payment row is locked:
+
+- The payment was really captured.
+- The amount fits into **what is left of the payment** (captured, minus refunds already
+  processed or in progress).
+- The amount fits into the **value of the cancelled shop orders** of that order. Goods that
+  are still going to be delivered cannot be refunded here.
+- **Idempotency:** `idempotencyKey` is any text you choose per intended refund. Sending the
+  same key again returns the first refund (`200`) instead of paying out twice. The same key
+  with a different amount is refused.
+
+| Razorpay's answer   | Refund      | Payment                                               |
+| ------------------- | ----------- | ----------------------------------------------------- |
+| Processed           | `PROCESSED` | `PARTIALLY_REFUNDED` or `REFUNDED`                    |
+| Accepted, pending   | `PENDING`   | `REFUND_PENDING` until the `refund.processed` webhook |
+| Rejected            | `FAILED`    | back to what it was                                   |
+| Unreachable (`502`) | `PENDING`   | `REFUND_PENDING`; **send the same request again**     |
+
+When a request is repeated, the server first asks Razorpay whether a refund with our
+reference already exists, so a lost reply never becomes a second refund. `amountRefunded`
+only grows when Razorpay confirms a refund as processed, directly or by webhook. A refund
+issued by hand in the Razorpay dashboard is picked up from its webhook and recorded too.
+
+> **Not decided yet (needs a business decision):** when a refund is _due_. Today a farmer
+> or shop can cancel a paid order and nothing is refunded until a Super Admin does it.
+> Automatic refunds on cancellation, cancellation fees, refunds after delivery (returns),
+> and letting farmers request refunds are not implemented.
+
+### Local setup for payments
+
+1. Complete [Database setup](#database-setup) (the payments migration is one of the
+   pending migrations).
+2. Add the Razorpay **test** keys and a webhook secret to `.env` as described above.
+3. `npm run dev`
+4. Register a farmer, add to cart, check out, then call `POST /api/payments/initiate`.
+5. Open Razorpay's checkout with the returned values (a frontend, or Razorpay's test
+   checkout page) and pay with one of
+   [Razorpay's test cards or test UPI IDs](https://razorpay.com/docs/payments/payments/test-card-details/).
+6. Call `POST /api/payments/verify` with the three returned values.
+7. For webhooks on your own machine, run a tunnel and register its URL in the dashboard.
+
+### Database changes in this step
+
+Migration `20261230200000_payments`:
+
+- `orders`: new `paymentStatus` (`UNPAID` / `PAID` / `EXPIRED`) and `paidAt`.
+- `payments`: an order can now have many rows (one per attempt), so the unique index on
+  `orderId` is gone. New columns: `paymentReference`, `gateway`, `gatewayOrderId`,
+  `currency`, `amountRefunded`, `gatewayMethod`, `failureReason`. `transactionId` is renamed
+  `gatewayPaymentId`. `PaymentStatus` gains `CREATED`, `EXPIRED`, `REFUND_PENDING` and
+  `PARTIALLY_REFUNDED`.
+- New tables `refunds` and `payment_webhook_events`.
+- CHECK constraints: a payment's refunded amount stays between 0 and its amount; a refund's
+  amount is positive.
+
 ## Database architecture
 
 All modules share one PostgreSQL database. The schema lives in `prisma/schema.prisma`.
@@ -742,47 +2486,54 @@ User ──< Shop ──< ShopDocument
  │                 │
  ├── Cart ──< CartItem (points at Inventory)
  │
- └──< Order ──< OrderItem (points at Shop and Product)
-        │
-        └── Payment
+ └──< Order ──< ShopOrder ──< OrderItem (points at Product and Inventory)
+        │           (points at Shop)
+        └──< Payment ──< Refund
 ```
 
 `A ──< B` means "one A has many B". `A ── B` means one-to-one.
 
 ### Entities
 
-| Model          | Table            | What it stores                                                   |
-| -------------- | ---------------- | ---------------------------------------------------------------- |
-| `User`         | `users`          | Everyone who can log in, with a `role`                           |
-| `Shop`         | `shops`          | A shop, its address and its approval `status`                    |
-| `ShopDocument` | `shop_documents` | Licence and registration documents (metadata and file link only) |
-| `Category`     | `categories`     | Groups of fertilizers                                            |
-| `Product`      | `products`       | The central fertilizer catalog, managed by the Super Admin       |
-| `Inventory`    | `inventory`      | One product on sale at one shop: that shop's price and stock     |
-| `Cart`         | `carts`          | A farmer's cart (one per user)                                   |
-| `CartItem`     | `cart_items`     | A line in a cart, pointing at an inventory row                   |
-| `Order`        | `orders`         | One checkout by a farmer, with delivery details and total        |
-| `OrderItem`    | `order_items`    | One product bought from one shop, with name and price snapshots  |
-| `Payment`      | `payments`       | The payment for an order                                         |
+| Model                 | Table                    | What it stores                                                    |
+| --------------------- | ------------------------ | ----------------------------------------------------------------- |
+| `User`                | `users`                  | Everyone who can log in, with a `role`                            |
+| `Shop`                | `shops`                  | A shop, its address and its approval `status`                     |
+| `ShopDocument`        | `shop_documents`         | Licence and registration documents (metadata and file link only)  |
+| `Category`            | `categories`             | Groups of fertilizers; hidden when `isActive` is false            |
+| `Product`             | `products`               | The central fertilizer catalog, managed by the Super Admin        |
+| `Inventory`           | `inventory`              | One product on sale at one shop: that shop's price and stock      |
+| `Cart`                | `carts`                  | A farmer's cart (one per user)                                    |
+| `CartItem`            | `cart_items`             | A line in a cart, pointing at an inventory row                    |
+| `Order`               | `orders`                 | One checkout by a farmer, with delivery details and total         |
+| `ShopOrder`           | `shop_orders`            | The part of an order one shop must fulfil, with its own status    |
+| `OrderItem`           | `order_items`            | One product in a shop order, with name, brand and price snapshots |
+| `Payment`             | `payments`               | One attempt to pay for an order (an order can have several)       |
+| `Refund`              | `refunds`                | Money returned from a successful payment                          |
+| `PaymentWebhookEvent` | `payment_webhook_events` | IDs of webhook events already handled                             |
 
 ### Important relationships
 
-| Relationship                | Type         | On delete                                           |
-| --------------------------- | ------------ | --------------------------------------------------- |
-| User → Shops (owner)        | one-to-many  | Restrict: an owner with shops cannot be deleted     |
-| User → Shops (reviewer)     | one-to-many  | Set null: the shop keeps its status                 |
-| User → Cart                 | one-to-one   | Cascade                                             |
-| User → Orders               | one-to-many  | Restrict: order history is never lost               |
-| Shop → ShopDocuments        | one-to-many  | Cascade                                             |
-| Shop → Inventory            | one-to-many  | Cascade                                             |
-| Category → Products         | one-to-many  | Restrict                                            |
-| Product → Inventory         | one-to-many  | Restrict                                            |
-| Shop ↔ Product              | many-to-many | Through the `Inventory` join model                  |
-| Cart → CartItems            | one-to-many  | Cascade                                             |
-| Inventory → CartItems       | one-to-many  | Cascade: a removed listing leaves carts             |
-| Order → OrderItems          | one-to-many  | Cascade                                             |
-| Shop / Product → OrderItems | one-to-many  | Restrict: sold shops and products cannot be deleted |
-| Order → Payment             | one-to-one   | Restrict                                            |
+| Relationship            | Type         | On delete                                       |
+| ----------------------- | ------------ | ----------------------------------------------- |
+| User → Shops (owner)    | one-to-many  | Restrict: an owner with shops cannot be deleted |
+| User → Shops (reviewer) | one-to-many  | Set null: the shop keeps its status             |
+| User → Cart             | one-to-one   | Cascade                                         |
+| User → Orders           | one-to-many  | Restrict: order history is never lost           |
+| Shop → ShopDocuments    | one-to-many  | Cascade                                         |
+| Shop → Inventory        | one-to-many  | Cascade                                         |
+| Category → Products     | one-to-many  | Restrict                                        |
+| Product → Inventory     | one-to-many  | Restrict                                        |
+| Shop ↔ Product          | many-to-many | Through the `Inventory` join model              |
+| Cart → CartItems        | one-to-many  | Cascade                                         |
+| Inventory → CartItems   | one-to-many  | Cascade: a removed listing leaves carts         |
+| Order → ShopOrders      | one-to-many  | Cascade                                         |
+| ShopOrder → OrderItems  | one-to-many  | Cascade                                         |
+| Shop → ShopOrders       | one-to-many  | Restrict: a shop with orders cannot be deleted  |
+| Product → OrderItems    | one-to-many  | Restrict: a sold product cannot be deleted      |
+| Inventory → OrderItems  | one-to-many  | Set null: the order keeps its snapshots         |
+| Order → Payments        | one-to-many  | Restrict                                        |
+| Payment → Refunds       | one-to-many  | Restrict                                        |
 
 Because of the Restrict rules, users, shops and products are normally switched off
 (`isActive = false`, or shop status `INACTIVE`) rather than deleted.
@@ -799,12 +2550,15 @@ Because of the Restrict rules, users, shops and products are normally switched o
 - **Only approved shops sell**: listings are shown to farmers only when the shop's status
   is `APPROVED`. That filter belongs in the queries written in later steps.
 - **Carts can mix shops**: a cart item points at an inventory row, which already identifies
-  the shop. Carts do not copy prices, so they always show the current price.
-- **Orders can mix shops**: every `OrderItem` records its shop and has its own `status`, so
-  each shop fulfils its part independently. `Order.status` is the overall state.
+  the shop. Carts do not copy prices, so they always show the current price. See [Cart](#cart).
+- **Orders can mix shops**: an order is split into one `ShopOrder` per shop, each with its
+  own status, so every shop fulfils its part independently. `Order.status` is a summary
+  calculated from them. See [Orders](#orders).
 - **Snapshots**: order items copy the product name, unit and price at checkout, and orders
   copy the delivery address. Old orders stay correct when the catalog changes.
-- **One payment per order**: `Payment.orderId` is unique.
+- **One paid flag per order, many attempts**: `Order.paymentStatus` says whether the order
+  is paid; `payments` keeps every attempt. An order is marked paid under a row lock, so two
+  payments can never both count. See [Payments](#payments).
 - **CHECK constraints**: Prisma cannot express rules such as "stock is never negative", so
   they are written by hand at the bottom of the first migration. PostgreSQL then rejects
   negative stock, reserving more than is in stock, quantities below 1, negative money, and

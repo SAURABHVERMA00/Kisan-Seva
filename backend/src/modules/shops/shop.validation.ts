@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { paginationQuery } from '../../utils/pagination';
 import { DocumentType, ShopStatus, VerificationStatus } from '../../generated/prisma/enums';
 import {
   emailSchema,
@@ -115,10 +116,9 @@ export const verifyDocumentSchema = z
     { path: ['verificationNote'], message: 'Explain why the document is rejected' },
   );
 
-/** Query string for GET /api/admin/shops. Query values arrive as strings, hence z.coerce. */
+/** Query string for GET /api/admin/shops. */
 export const listShopsQuerySchema = z.object({
-  page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
+  ...paginationQuery,
   status: z.enum(ShopStatus).optional(),
   search: z.string().trim().min(1).max(100).optional(),
   sortOrder: z.enum(['asc', 'desc']).default('desc'),

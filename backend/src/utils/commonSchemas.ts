@@ -26,3 +26,13 @@ export const pincodeSchema = z
 
 /** A UUID, used for IDs in URLs such as /shops/:shopId. */
 export const uuidSchema = z.uuid('Must be a valid ID');
+
+/** A web link. Only http(s) is accepted, which rules out things like "javascript:" URLs. */
+export const httpUrlSchema = z
+  .url({ protocol: /^https?$/, error: 'Must be a valid http(s) link' })
+  .max(2048, 'Link is too long');
+
+/** Query parameter ?isActive=true or ?isActive=false, converted to a real boolean. */
+export const booleanQuerySchema = z
+  .enum(['true', 'false'], { error: 'Must be true or false' })
+  .transform((value) => value === 'true');

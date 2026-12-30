@@ -1,3 +1,4 @@
+import type { Prisma } from '../../generated/prisma/client';
 import { DocumentType, ShopStatus, VerificationStatus } from '../../generated/prisma/enums';
 import { AppError } from '../../utils/AppError';
 
@@ -39,6 +40,15 @@ export const FIELDS_REQUIRING_REAPPROVAL = [
 export function canShopSell(status: ShopStatus): boolean {
   return status === ShopStatus.APPROVED;
 }
+
+/**
+ * The same rule written as a database filter, for queries that list what is on sale.
+ * It also requires the owner's account to be active.
+ */
+export const SELLING_SHOP = {
+  status: ShopStatus.APPROVED,
+  owner: { isActive: true },
+} satisfies Prisma.ShopWhereInput;
 
 interface EligibilityInput {
   owner: { isActive: boolean };

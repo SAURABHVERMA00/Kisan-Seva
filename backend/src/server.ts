@@ -1,12 +1,16 @@
 import { createApp } from './app';
 import { env } from './config/env';
 import { prisma } from './config/prisma';
+import { startPaymentExpiryTimer } from './modules/payments/payment.expiry';
 
 const app = createApp();
 
 const server = app.listen(env.PORT, () => {
   console.log(`AgroMart API running on http://localhost:${env.PORT} (${env.NODE_ENV})`);
 });
+
+// Expires unpaid orders in the background so their reserved stock is released.
+const stopPaymentExpiryTimer = startPaymentExpiryTimer();
 
 server.on('error', (err) => {
   console.error('Failed to start server:', err.message);
@@ -16,6 +20,7 @@ server.on('error', (err) => {
 /** Stop accepting new requests, let in-flight ones finish, close the database, then exit. */
 function shutdown(signal: string): void {
   console.log(`${signal} received, shutting down...`);
+  stopPaymentExpiryTimer();
   server.close(() => {
     void prisma.$disconnect().finally(() => process.exit(0));
   });

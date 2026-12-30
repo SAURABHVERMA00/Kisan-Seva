@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 180" role="img" aria-label="Sample product pack">
+  <!-- Placeholder artwork for the design-system preview. Not a real product. -->
+  <path d="M78 34h84l10 14v104a8 8 0 0 1-8 8H76a8 8 0 0 1-8-8V48z" fill="#ffffff" stroke="#d1d5db" stroke-width="2"/>
+  <path d="M78 34h84l10 14H68z" fill="#e5e7eb"/>
+  <rect x="68" y="70" width="104" height="52" fill="#14532d"/>
+  <rect x="84" y="84" width="72" height="6" rx="3" fill="#ffffff" opacity=".9"/>
+  <rect x="84" y="98" width="44" height="6" rx="3" fill="#d4a843"/>
+  <rect x="84" y="134" width="56" height="5" rx="2.5" fill="#e5e7eb"/>
+</svg>

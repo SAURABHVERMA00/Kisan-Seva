@@ -1,0 +1,125 @@
+@import 'tailwindcss';
+
+/*
+ * AgroMart design tokens.
+ *
+ * Tailwind v4 is configured here, in CSS, instead of a tailwind.config.js file.
+ * This file is the ONLY place where colour values are written. Each `--color-*`
+ * below becomes a set of utilities (`bg-primary`, `text-ink-muted`,
+ * `border-line`, ...). Components use those names, never hex values, so the
+ * look of the whole site can be changed here.
+ *
+ * Tailwind's built-in palette (red-500, gray-200, ...) is switched off on
+ * purpose: with only these tokens available, a colour that is not part of the
+ * design system cannot slip in.
+ *
+ * Tokens are named by ROLE, not by colour. The three kinds of suffix:
+ *   (none)   the solid colour: backgrounds of buttons, icons, borders
+ *   -soft    a pale tint of it: backgrounds of badges and alerts
+ *   -ink     a darker shade that is readable as TEXT on white and on -soft
+ */
+@theme {
+  --color-*: initial;
+  --color-white: #ffffff;
+  --color-black: #000000;
+
+  /* Brand greens */
+  --color-primary: #14532d; /* Forest Green: brand, primary buttons, headings */
+  --color-primary-hover: #166534; /* Deep Green: hover and active states */
+  --color-primary-soft: #ecf5ee; /* pale green tint for quiet surfaces */
+  --color-primary-line: #cfe3d5; /* border on primary-soft surfaces */
+  --color-fresh: #22c55e; /* Fresh Green: small highlights. Not for text. */
+
+  /* Secondary */
+  --color-accent: #d4a843; /* Earthy Gold: used sparingly. Not for text. */
+  --color-accent-soft: #faf3df;
+  --color-accent-ink: #7a5c12; /* gold that is readable as text */
+  --color-beige: #f7f5ef; /* Warm Beige: image wells, alternate sections */
+
+  /* Neutrals */
+  --color-surface: #ffffff; /* cards, inputs, header */
+  --color-canvas: #f8faf8; /* page background */
+  --color-line: #e5e7eb; /* default border */
+  --color-line-strong: #d1d5db; /* borders of inputs and outline buttons */
+  --color-ink: #1f2937; /* primary text */
+  --color-ink-muted: #6b7280; /* secondary text */
+
+  /* Semantic */
+  --color-success: #16a34a;
+  --color-success-soft: #ecfdf3;
+  --color-success-ink: #166534;
+  --color-warning: #d97706;
+  --color-warning-soft: #fffbeb;
+  --color-warning-ink: #92400e;
+  --color-error: #dc2626;
+  --color-error-hover: #b91c1c;
+  --color-error-soft: #fef2f2;
+  --color-error-ink: #991b1b;
+  --color-info: #2563eb;
+  --color-info-soft: #eff6ff;
+  --color-info-ink: #1e40af;
+
+  /* Typography */
+  --font-sans:
+    'Inter Variable', 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto,
+    'Helvetica Neue', Arial, 'Noto Sans', sans-serif;
+
+  /* Shape. Deliberately modest: nothing on the site should look like a pill. */
+  --radius-control: 0.375rem; /* buttons, inputs, badges */
+  --radius-card: 0.5rem; /* cards, alerts, panels */
+
+  /* Elevation. Borders do most of the work; shadows stay subtle. */
+  --shadow-card: 0 1px 2px 0 rgb(17 24 39 / 0.05);
+  --shadow-raised: 0 4px 12px -2px rgb(17 24 39 / 0.08), 0 2px 4px -2px rgb(17 24 39 / 0.05);
+}
+
+/*
+ * Type scale. One utility per kind of text, so sizes, weights and line heights
+ * are decided once: <h1 className="type-page-title">. Colour is not part of
+ * these; add `text-ink-muted` and friends next to them where needed.
+ */
+@utility type-page-title {
+  @apply text-3xl leading-tight font-semibold tracking-tight sm:text-4xl;
+}
+@utility type-section-title {
+  @apply text-xl leading-snug font-semibold tracking-tight sm:text-2xl;
+}
+@utility type-card-title {
+  @apply text-base leading-snug font-semibold;
+}
+@utility type-body {
+  @apply text-base leading-relaxed font-normal;
+}
+@utility type-small {
+  @apply text-sm leading-normal font-normal;
+}
+@utility type-label {
+  @apply text-sm leading-5 font-medium;
+}
+@utility type-button {
+  @apply text-sm leading-5 font-semibold;
+}
+@utility type-nav {
+  @apply text-sm leading-5 font-medium;
+}
+/* The small capitals line above a heading. */
+@utility type-eyebrow {
+  @apply text-xs leading-4 font-semibold tracking-wider uppercase;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    @apply bg-canvas font-sans text-ink antialiased;
+    min-width: 320px;
+  }
+
+  /* One visible, consistent focus ring for keyboard users, on every control. */
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-primary;
+  }
+}
